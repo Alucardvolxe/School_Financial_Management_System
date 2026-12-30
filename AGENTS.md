@@ -1,0 +1,27 @@
+# AGENTS.md
+
+Operational instructions for contributors (human or agent) working in this repository.
+
+## Read first
+
+- [docs/architecture/SOURCE_OF_TRUTH.md](docs/architecture/SOURCE_OF_TRUTH.md) is the authoritative source of truth for product requirements, architecture decisions, unresolved questions, and the implementation sequence. Read it before making any non-trivial change.
+- [docs/architecture/identity-tenancy-domain-model.md](docs/architecture/identity-tenancy-domain-model.md) is the current entity specification and ER diagram for the identity/tenancy domain (Stage 1). It is under review, not yet implemented as a Prisma schema.
+
+## Ground rules
+
+1. Treat items marked **Confirmed** in the source of truth as requirements. Treat **Proposed**/**Recommended** items as guidance, not fact.
+2. Do not invent business rules. If a decision in the source of truth's "Unresolved decisions" table affects your task, stop and ask rather than guessing.
+3. Work in small, reviewable, tested stages — follow the stage sequence in the source of truth (section 11) unless told otherwise.
+4. Inspect the existing repository before changing it. Never assume it's empty or overwrite existing work without checking.
+5. Never bypass tenant checks or Row-Level Security for convenience, trust a client-supplied `school_id`, mix platform and school roles, put business rules in UI components, silently rewrite historical financial records, or use floating-point math for money (use `Decimal`).
+6. Every schema change goes through a Prisma migration, version-controlled, reviewed. No manual production schema edits.
+7. Add or update tests for business rules and security boundaries you touch. Tenant isolation and financial correctness are non-negotiable test areas (source of truth sections 10.1–10.2).
+8. Update documentation when architecture or behavior changes.
+
+## Repository status
+
+This repository is at the very start (pre Stage 0 scaffold as of 2026-12-30). No monorepo tooling, apps, or Prisma schema exist yet. The current work in progress is the Stage 1 planning task from source-of-truth section 15: specifying the identity/tenancy entities before any schema is generated.
+
+## Stack (confirmed direction — see source of truth section 3.2)
+
+pnpm workspaces + Turborepo monorepo; Next.js (TypeScript) for `apps/school` and `apps/platform`; shared PostgreSQL database via Prisma + Prisma Migrate; Zod for validation; Vitest/Playwright for tests; Argon2id for password hashing.
