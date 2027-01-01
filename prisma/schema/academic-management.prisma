@@ -1,0 +1,133 @@
+// =============================================================================
+// Academic management domain
+// Spec: docs/architecture/academic-management-domain-model.md (§17.1–§17.12,
+// entity spec)
+//
+// Enrollment.studentId is a real FK into Student (people domain, built
+// above). The non-overlapping/sequential term constraint (§17.3, GIST
+// EXCLUDE using btree_gist), the partial unique index enforcing "at most one
+// CURRENT AcademicYear per school" (§17.6), and the partial unique index
+// enforcing "at most one ACTIVE/ON_LEAVE Enrollment per student" (§17.1) are
+// NOT expressible in Prisma's schema language and are added via raw SQL in
+// the migration, batched with the rest of this project's raw-SQL work.
+// =============================================================================
+
+enum AcademicYearStatus {
+  UPCOMING
+  CURRENT
+  CLOSED
+
+  @@map("academic_year_status")
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  ON_LEAVE
+  WITHDRAWN
+  GRADUATED
+  COMPLETED
+  TRANSFERRED_OUT
+
+  @@map("enrollment_status")
+}
+
+enum EnrollmentType {
+  INITIAL
+  PROMOTION
+  TRANSFER
+  REPEAT
+
+  @@map("enrollment_type")
+}
+
+/// §1. No start_date/end_date here — derived from AcademicTerms, §17.3.
+model AcademicYear {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String @map("school_id") @db.Uuid
+  name     String
+
+  status AcademicYearStatus
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school        School         @relation(fields: [schoolId], references: [id])
+  academicTerms AcademicTerm[]
+  classes       Class[]
+  feeStructures FeeStructure[]
+  receipts      Receipt[]
+
+  // Partial unique index "(school_id) WHERE status = 'CURRENT'" (§17.6) is
+  // raw SQL — Prisma cannot express a partial unique index directly.
+  @@unique([schoolId, id])
+  @@map("academic_years")
+}
+
+/// §2. start_date/end_date required; non-overlap/sequencing enforced by a
+/// GIST EXCLUDE constraint added via raw SQL, not expressible here.
+model AcademicTerm {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String   @map("academic_year_id") @db.Uuid
+  name           String
+  startDate      DateTime @map("start_date") @db.Date
+  endDate        DateTime @map("end_date") @db.Date
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  academicYear               AcademicYear                @relation(fields: [academicYearId], references: [id])
+  studentFees                StudentFee[]
+  feeStructureItemTerms      FeeStructureItemTerm[]
+  termOperationConfirmations TermOperationConfirmation[]
+
+  @@unique([schoolId, id])
+  @@map("academic_terms")
+}
+
+/// §3. Year-scoped, not shared across years (§17.8). No sequence_order
+/// field — no enforced class sequencing, §17.12.
+model Class {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String @map("school_id") @db.Uuid
+  academicYearId String @map("academic_year_id") @db.Uuid
+  name           String
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  academicYear  AcademicYear   @relation(fields: [academicYearId], references: [id])
+  enrollments   Enrollment[]
+  feeStructures FeeStructure[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, name])
+  @@map("classes")
+}
+
+/// §4. Status-driven, not date-range-derived (§17.1). Partial unique index
+/// "(student_id) WHERE status IN ('ACTIVE','ON_LEAVE')" is raw SQL — see
+/// the domain-level note above.
+model Enrollment {
+  id        String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId  String @map("school_id") @db.Uuid
+  studentId String @map("student_id") @db.Uuid
+  classId   String @map("class_id") @db.Uuid
+
+  status         EnrollmentStatus
+  enrollmentType EnrollmentType   @map("enrollment_type")
+
+  statusReason          String?  @map("status_reason")
+  statusChangedAt       DateTime @map("status_changed_at") @db.Timestamptz
+  statusChangedByUserId String?  @map("status_changed_by_user_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  student             Student @relation(fields: [studentId], references: [id])
+  class               Class   @relation(fields: [classId], references: [id])
+  statusChangedByUser User?   @relation("EnrollmentStatusChangedBy", fields: [statusChangedByUserId], references: [id])
+
+  @@unique([schoolId, id])
+  @@map("enrollments")
+}

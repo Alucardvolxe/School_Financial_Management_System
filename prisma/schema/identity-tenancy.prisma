@@ -1,0 +1,376 @@
+// =============================================================================
+// Identity & tenancy domain
+// Spec: docs/architecture/identity-tenancy-domain-model.md (revision 4)
+//
+// NOTE: several product-owner decisions in that document's §12 remain
+// unresolved (registration workflow, auth method, tenant-resolution-at-login,
+// currency/timezone configurability, permission catalogues, platform custom
+// roles, support-access workflow, cross-boundary audit insertion mechanism).
+// None of them change the column shapes below — they affect defaults, seed
+// data, and application logic — so the structural schema can proceed ahead
+// of those approvals. RLS policies, the actor-exclusivity CHECK constraints,
+// and the composite-FK-on-corrects_audit_log_id are NOT expressible in
+// Prisma's schema language and will be added via raw SQL in a migration,
+// not here.
+// =============================================================================
+
+enum SchoolStatus {
+  PENDING_APPROVAL
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+
+  @@map("school_status")
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  DEACTIVATED
+
+  @@map("user_status")
+}
+
+enum PlatformUserStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  DEACTIVATED
+
+  @@map("platform_user_status")
+}
+
+/// The tenant root. §1.
+model School {
+  id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name String
+  slug String @unique
+
+  status                        SchoolStatus
+  statusReason                  String?      @map("status_reason")
+  statusChangedAt               DateTime?    @map("status_changed_at") @db.Timestamptz
+  statusChangedByPlatformUserId String?      @map("status_changed_by_platform_user_id") @db.Uuid
+
+  countryCode String @map("country_code")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  statusChangedByPlatformUser PlatformUser? @relation("SchoolStatusChangedBy", fields: [statusChangedByPlatformUserId], references: [id])
+
+  settings          SchoolSettings?
+  users             User[]
+  schoolAuditLogs   SchoolAuditLog[]
+  platformAuditLogs PlatformAuditLog[] @relation("AffectedSchool")
+
+  // Back-relations into the people domain (docs/architecture/people-domain-model.md).
+  students Student[]
+  parents  Parent[]
+  staff    Staff[]
+
+  // Back-relation into the academic-management domain
+  // (docs/architecture/academic-management-domain-model.md).
+  academicYears AcademicYear[]
+
+  // Back-relations into the subscription-billing domain
+  // (docs/architecture/subscription-billing-domain-model.md).
+  subscription                   SchoolSubscription?
+  subscriptionPlanChangeRequests SubscriptionPlanChangeRequest[]
+  manualPlatformRestrictions     ManualPlatformRestriction[]
+
+  // Back-relation into the import domain (docs/architecture/import-domain-model.md).
+  importBatches ImportBatch[]
+
+  // Back-relation into the export domain (docs/architecture/export-domain-model.md).
+  schoolExportJobs SchoolExportJob[]
+
+  @@index([status])
+  @@map("schools")
+}
+
+/// One-to-one with School. §2.
+model SchoolSettings {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String @unique @map("school_id") @db.Uuid
+
+  currencyCode           String  @map("currency_code")
+  timezone               String
+  academicYearStartMonth Int?    @map("academic_year_start_month") @db.SmallInt
+  receiptNumberPrefix    String? @map("receipt_number_prefix")
+
+  school School @relation(fields: [schoolId], references: [id])
+
+  @@map("school_settings")
+}
+
+/// School-domain authentication identity — NOT a person record. §3.
+/// A row exists only when an authentication account is actually being
+/// provisioned; see the spec for the full lifecycle and the
+/// status/email/password_hash combinations table.
+model User {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String @map("school_id") @db.Uuid
+
+  email        String?
+  passwordHash String?    @map("password_hash")
+  fullName     String     @map("full_name")
+  status       UserStatus
+
+  lastLoginAt DateTime? @map("last_login_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school School @relation(fields: [schoolId], references: [id])
+
+  rolesHeld         UserRole[]       @relation("AssignedUser")
+  rolesAssignedByMe UserRole[]       @relation("AssigningUser")
+  auditLogsAsActor  SchoolAuditLog[] @relation("ActorUser")
+
+  // Back-relations into the people domain (docs/architecture/people-domain-model.md).
+  // The FK itself lives on Staff (user_id / status_changed_by_user_id), not here.
+  staff                  Staff?  @relation("StaffUser")
+  staffStatusChangesMade Staff[] @relation("StaffStatusChangedBy")
+
+  // Back-relation into the academic-management domain
+  // (docs/architecture/academic-management-domain-model.md).
+  enrollmentStatusChangesMade Enrollment[] @relation("EnrollmentStatusChangedBy")
+
+  // Back-relation into the fees domain (docs/architecture/fees-domain-model.md).
+  feeAdjustmentsApproved FeeAdjustment[] @relation("FeeAdjustmentApprovedBy")
+
+  // Back-relations into the payments-receipts domain
+  // (docs/architecture/payments-receipts-domain-model.md).
+  paymentsRecorded       Payment[]           @relation("PaymentRecordedBy")
+  paymentsVoided         Payment[]           @relation("PaymentVoidedBy")
+  paymentAllocationsMade PaymentAllocation[] @relation("PaymentAllocationAllocatedBy")
+
+  // Back-relations into the subscription-billing domain
+  // (docs/architecture/subscription-billing-domain-model.md).
+  planChangeRequestsMade           SubscriptionPlanChangeRequest[] @relation("PlanChangeRequestedBy")
+  termOperationConfirmationsMade   TermOperationConfirmation[]     @relation("TermOperationConfirmedBy")
+  populationSnapshotDisputesRaised PopulationSnapshotDispute[]     @relation("PopulationSnapshotDisputeRaisedBy")
+
+  // Back-relations into the import domain (docs/architecture/import-domain-model.md).
+  importBatchesUploaded  ImportBatch[] @relation("ImportBatchUploadedBy")
+  importBatchesConfirmed ImportBatch[] @relation("ImportBatchConfirmedBy")
+
+  // Back-relation into the export domain (docs/architecture/export-domain-model.md).
+  schoolExportJobsRequested SchoolExportJob[] @relation("SchoolExportJobRequestedBy")
+
+  // Composite unique required so school-owned child tables can express
+  // composite FKs back to this row that pin both id and school — see
+  // "Composite foreign keys (summary)" in the spec. Prisma expresses the
+  // unique constraint; the child-table FKs referencing (school_id, id)
+  // together are plain Prisma relations below, matching the spec's intent
+  // at the Prisma level (true DB-level composite FK enforcement beyond
+  // Prisma's own relation mechanics is handled identically to any other
+  // relation here — no extra SQL needed for this part, unlike the
+  // self-referencing corrects_audit_log_id case noted on SchoolAuditLog).
+  @@unique([schoolId, id])
+  @@unique([schoolId, email])
+  @@map("users")
+}
+
+/// School roles — global, predefined, fixed in v1. §4.
+model Role {
+  id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name String @unique
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+/// §5.
+model Permission {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String  @unique
+  description String
+  category    String?
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+/// Join table, Users <-> Roles. §6.
+model UserRole {
+  schoolId         String   @map("school_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  roleId           String   @map("role_id") @db.Uuid
+  assignedAt       DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+  assignedByUserId String?  @map("assigned_by_user_id") @db.Uuid
+
+  user           User  @relation("AssignedUser", fields: [userId], references: [id])
+  role           Role  @relation(fields: [roleId], references: [id])
+  assignedByUser User? @relation("AssigningUser", fields: [assignedByUserId], references: [id])
+
+  @@id([userId, roleId])
+  @@index([schoolId, roleId])
+  @@map("user_roles")
+}
+
+/// Join table, Roles <-> Permissions. §7.
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+/// Platform identity — separate table family, no school_id. §8.
+model PlatformUser {
+  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String             @unique
+  passwordHash String?            @map("password_hash")
+  fullName     String             @map("full_name")
+  status       PlatformUserStatus
+
+  lastLoginAt DateTime? @map("last_login_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  platformRolesHeld      PlatformUserRole[]
+  platformAuditLogs      PlatformAuditLog[] @relation("ActorPlatformUser")
+  schoolAuditLogsAsActor SchoolAuditLog[]   @relation("ActorPlatformUser")
+  schoolsStatusChanged   School[]           @relation("SchoolStatusChangedBy")
+
+  // Back-relations into the subscription-billing domain
+  // (docs/architecture/subscription-billing-domain-model.md).
+  planChangeRequestsReviewed         SubscriptionPlanChangeRequest[] @relation("PlanChangeReviewedBy")
+  termOperationConfirmationsReviewed TermOperationConfirmation[]     @relation("TermOperationPlatformReviewedBy")
+  populationSnapshotDisputesVerified PopulationSnapshotDispute[]     @relation("PopulationSnapshotDisputeVerifiedBy")
+  invoiceAdjustmentsCreated          InvoiceAdjustment[]             @relation("InvoiceAdjustmentCreatedBy")
+  subscriptionPaymentsRecorded       SubscriptionPayment[]           @relation("SubscriptionPaymentRecordedBy")
+  manualRestrictionsImposed          ManualPlatformRestriction[]     @relation("ManualRestrictionImposedBy")
+  manualRestrictionsLifted           ManualPlatformRestriction[]     @relation("ManualRestrictionLiftedBy")
+
+  // Back-relation into the export domain (docs/architecture/export-domain-model.md).
+  platformExportJobsRequested PlatformExportJob[] @relation("PlatformExportJobRequestedBy")
+
+  @@map("platform_users")
+}
+
+/// §9.
+model PlatformRole {
+  id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name String @unique
+
+  platformRolePermissions PlatformRolePermission[]
+  platformUserRoles       PlatformUserRole[]
+
+  @@map("platform_roles")
+}
+
+/// §10.
+model PlatformPermission {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String  @unique
+  description String
+  category    String?
+
+  platformRolePermissions PlatformRolePermission[]
+
+  @@map("platform_permissions")
+}
+
+/// §11.
+model PlatformUserRole {
+  platformUserId           String   @map("platform_user_id") @db.Uuid
+  platformRoleId           String   @map("platform_role_id") @db.Uuid
+  assignedAt               DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+  assignedByPlatformUserId String?  @map("assigned_by_platform_user_id") @db.Uuid
+
+  platformUser PlatformUser @relation(fields: [platformUserId], references: [id])
+  platformRole PlatformRole @relation(fields: [platformRoleId], references: [id])
+
+  @@id([platformUserId, platformRoleId])
+  @@map("platform_user_roles")
+}
+
+/// §11.
+model PlatformRolePermission {
+  platformRoleId       String @map("platform_role_id") @db.Uuid
+  platformPermissionId String @map("platform_permission_id") @db.Uuid
+
+  platformRole       PlatformRole       @relation(fields: [platformRoleId], references: [id])
+  platformPermission PlatformPermission @relation(fields: [platformPermissionId], references: [id])
+
+  @@id([platformRoleId, platformPermissionId])
+  @@map("platform_role_permissions")
+}
+
+/// Append-only, school-owned audit log. §13.
+/// The actor-exclusivity CHECK (at most one of actorUserId/actorPlatformUserId
+/// non-null), the composite FK (school_id, actor_user_id) -> users(school_id, id),
+/// and the composite self-referencing FK (school_id, corrects_audit_log_id) ->
+/// school_audit_logs(school_id, id) are NOT expressible in Prisma and are added
+/// via raw SQL in the migration. The no-UPDATE/DELETE grant and RLS policies
+/// are likewise raw SQL, not schema.prisma.
+model SchoolAuditLog {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String @map("school_id") @db.Uuid
+
+  actorUserId         String? @map("actor_user_id") @db.Uuid
+  actorPlatformUserId String? @map("actor_platform_user_id") @db.Uuid
+
+  action     String
+  targetType String  @map("target_type")
+  targetId   String? @map("target_id") @db.Uuid
+
+  correctsAuditLogId String? @map("corrects_audit_log_id") @db.Uuid
+
+  context Json?
+
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz
+
+  school            School           @relation(fields: [schoolId], references: [id])
+  actorUser         User?            @relation("ActorUser", fields: [actorUserId], references: [id])
+  actorPlatformUser PlatformUser?    @relation("ActorPlatformUser", fields: [actorPlatformUserId], references: [id])
+  correctsAuditLog  SchoolAuditLog?  @relation("AuditCorrection", fields: [correctsAuditLogId], references: [id])
+  correctedByLogs   SchoolAuditLog[] @relation("AuditCorrection")
+
+  @@unique([schoolId, id])
+  @@index([schoolId, occurredAt(sort: Desc)])
+  @@index([schoolId, targetType, targetId])
+  @@map("school_audit_logs")
+}
+
+/// Append-only platform audit log. §14.
+/// corrects_audit_log_id's plain self-referencing FK is expressible directly;
+/// no composite needed (no tenant dimension). RLS/grants are not applicable
+/// here (platform tables are not tenant-partitioned) but the no-UPDATE/DELETE
+/// grant is still enforced at the database-role level via raw SQL, not here.
+model PlatformAuditLog {
+  id                  String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorPlatformUserId String? @map("actor_platform_user_id") @db.Uuid
+
+  action     String
+  targetType String  @map("target_type")
+  targetId   String? @map("target_id") @db.Uuid
+
+  affectedSchoolId String? @map("affected_school_id") @db.Uuid
+
+  correctsAuditLogId String? @map("corrects_audit_log_id") @db.Uuid
+
+  context Json?
+
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz
+
+  actorPlatformUser PlatformUser?      @relation("ActorPlatformUser", fields: [actorPlatformUserId], references: [id])
+  affectedSchool    School?            @relation("AffectedSchool", fields: [affectedSchoolId], references: [id])
+  correctsAuditLog  PlatformAuditLog?  @relation("PlatformAuditCorrection", fields: [correctsAuditLogId], references: [id])
+  correctedByLogs   PlatformAuditLog[] @relation("PlatformAuditCorrection")
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([affectedSchoolId, occurredAt(sort: Desc)])
+  @@map("platform_audit_logs")
+}

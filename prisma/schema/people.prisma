@@ -1,0 +1,157 @@
+// =============================================================================
+// People and student domain
+// Spec: docs/architecture/people-domain-model.md (§18.1–§18.10, entity spec)
+//
+// No outbound dependency on academic-management: nothing below references
+// Enrollments/AcademicTerms/Classes. The dependency runs the other way
+// (Enrollments.student_id -> Students), added when academic-management's
+// models are appended next.
+// =============================================================================
+
+enum GenderType {
+  MALE
+  FEMALE
+
+  @@map("gender_type")
+}
+
+enum BoardingType {
+  DAY
+  BOARDING
+
+  @@map("boarding_type")
+}
+
+enum RelationshipType {
+  MOTHER
+  FATHER
+  GUARDIAN
+  OTHER
+
+  @@map("relationship_type")
+}
+
+enum StaffStatus {
+  EMPLOYED
+  ON_LEAVE
+  SUSPENDED
+  TERMINATED
+
+  @@map("staff_status")
+}
+
+/// §1. Person record, not an authentication identity — see identity-tenancy
+/// domain-model.md §3 for why Students never carries login credentials here.
+model Student {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId        String       @map("school_id") @db.Uuid
+  admissionNumber String       @map("admission_number")
+  firstName       String       @map("first_name")
+  surname         String
+  otherName       String?      @map("other_name")
+  gender          GenderType
+  dateOfBirth     DateTime?    @map("date_of_birth") @db.Date
+  nationality     String?
+  hometown        String?
+  religion        String?
+  livesWith       String?      @map("lives_with")
+  phoneNumber     String?      @map("phone_number")
+  email           String?
+  dateOfAdmission DateTime?    @map("date_of_admission") @db.Date
+  startDate       DateTime?    @map("start_date") @db.Date
+  boarding        BoardingType @default(DAY)
+  scholarship     Boolean      @default(false)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school         School          @relation(fields: [schoolId], references: [id])
+  studentParents StudentParent[]
+  enrollments    Enrollment[]
+  studentFees    StudentFee[]
+  studentCredits StudentCredit[]
+  payments       Payment[]
+
+  // Class and enrollment Status are explicitly NOT columns here — both are
+  // derived from Enrollments (academic-management domain), §18.8.
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, admissionNumber])
+  @@index([schoolId])
+  @@map("students")
+}
+
+/// §2. Contact-only — no Users link, no login, per §18.3.
+model Parent {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId    String  @map("school_id") @db.Uuid
+  fullName    String  @map("full_name")
+  phoneNumber String? @map("phone_number")
+  email       String?
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school         School          @relation(fields: [schoolId], references: [id])
+  studentParents StudentParent[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("parents")
+}
+
+/// §3. Students <-> Parents join table. Pure join table, composite PK, no
+/// surrogate id, per the identity-tenancy doc's own join-table convention.
+model StudentParent {
+  schoolId         String           @map("school_id") @db.Uuid
+  studentId        String           @map("student_id") @db.Uuid
+  parentId         String           @map("parent_id") @db.Uuid
+  relationshipType RelationshipType @map("relationship_type")
+  isPrimaryContact Boolean          @default(false) @map("is_primary_contact")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  student Student @relation(fields: [studentId], references: [id])
+  parent  Parent  @relation(fields: [parentId], references: [id])
+
+  @@id([studentId, parentId])
+  @@index([parentId])
+  @@map("student_parents")
+}
+
+/// §4. Every employed person — teaching or non-teaching — is a Staff row;
+/// there is no separate Teachers entity, per §18.1.
+model Staff {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String  @map("school_id") @db.Uuid
+  userId   String? @unique @map("user_id") @db.Uuid
+
+  position    String
+  firstName   String     @map("first_name")
+  surname     String
+  otherName   String?    @map("other_name")
+  gender      GenderType
+  dateOfBirth DateTime?  @map("date_of_birth") @db.Date
+  phoneNumber String?    @map("phone_number")
+  email       String?
+
+  hireDate DateTime @map("hire_date") @db.Date
+
+  status                StaffStatus @default(EMPLOYED)
+  statusReason          String?     @map("status_reason")
+  statusChangedAt       DateTime    @map("status_changed_at") @db.Timestamptz
+  statusChangedByUserId String?     @map("status_changed_by_user_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school              School @relation(fields: [schoolId], references: [id])
+  user                User?  @relation("StaffUser", fields: [userId], references: [id])
+  statusChangedByUser User?  @relation("StaffStatusChangedBy", fields: [statusChangedByUserId], references: [id])
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, userId])
+  @@index([schoolId])
+  @@map("staff")
+}

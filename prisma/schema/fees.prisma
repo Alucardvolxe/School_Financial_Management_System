@@ -1,0 +1,237 @@
+// =============================================================================
+// Fees domain
+// Spec: docs/architecture/fees-domain-model.md (§19.1–§19.6, entity spec)
+//
+// StudentCredit.sourcePaymentId is a real FK into Payment, built next in the
+// payments-receipts domain — this domain and payments-receipts are mutually
+// dependent (PaymentAllocation.installmentId/studentCreditId point back
+// into this domain). prisma validate is only run once both domains are in
+// this file. The FeeStructureItemTerms default-to-all-terms behavior, the
+// CHECK that FeePaymentScheduleInstallmentTemplate.percentage sums to
+// 100.00 per schedule, and "installment paid status is derived, not
+// stored" are all service-layer/query concerns, not schema constraints.
+// =============================================================================
+
+enum FeeFrequency {
+  ANNUAL
+  PER_TERM
+  ONE_TIME
+  CUSTOM
+
+  @@map("fee_frequency")
+}
+
+enum FeeAdjustmentType {
+  SCHOLARSHIP_DISCOUNT
+  WAIVER
+  CORRECTION
+
+  @@map("fee_adjustment_type")
+}
+
+/// §1. No fixed catalogue — ordinary school-editable rows, §19.1 narrative.
+model FeeCategory {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId String @map("school_id") @db.Uuid
+  name     String
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  feeStructureItems FeeStructureItem[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, name])
+  @@map("fee_categories")
+}
+
+/// §2. One structure per class per academic year — §19.1. No lock/publish
+/// status — protected by StudentFee.amount snapshotting instead.
+model FeeStructure {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String  @map("school_id") @db.Uuid
+  academicYearId String  @map("academic_year_id") @db.Uuid
+  classId        String  @map("class_id") @db.Uuid
+  name           String?
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  academicYear      AcademicYear       @relation(fields: [academicYearId], references: [id])
+  class             Class              @relation(fields: [classId], references: [id])
+  feeStructureItems FeeStructureItem[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, classId])
+  @@map("fee_structures")
+}
+
+/// §3. Term applicability for PER_TERM/CUSTOM items lives in the
+/// FeeStructureItemTerm join table below; no rows there means "applies to
+/// every term in the year" (design choice, flagged for review in the spec).
+model FeeStructureItem {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String       @map("school_id") @db.Uuid
+  feeStructureId String       @map("fee_structure_id") @db.Uuid
+  feeCategoryId  String       @map("fee_category_id") @db.Uuid
+  name           String
+  amount         Decimal      @db.Decimal(12, 2)
+  frequency      FeeFrequency
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  feeStructure          FeeStructure           @relation(fields: [feeStructureId], references: [id])
+  feeCategory           FeeCategory            @relation(fields: [feeCategoryId], references: [id])
+  feeStructureItemTerms FeeStructureItemTerm[]
+  feePaymentSchedule    FeePaymentSchedule?
+  studentFees           StudentFee[]
+
+  @@unique([schoolId, id])
+  @@map("fee_structure_items")
+}
+
+/// §3. Join table recording which AcademicTerms a PER_TERM/CUSTOM
+/// FeeStructureItem applies to. Pure join table, composite PK.
+model FeeStructureItemTerm {
+  schoolId           String @map("school_id") @db.Uuid
+  feeStructureItemId String @map("fee_structure_item_id") @db.Uuid
+  academicTermId     String @map("academic_term_id") @db.Uuid
+
+  feeStructureItem FeeStructureItem @relation(fields: [feeStructureItemId], references: [id])
+  academicTerm     AcademicTerm     @relation(fields: [academicTermId], references: [id])
+
+  @@id([feeStructureItemId, academicTermId])
+  @@map("fee_structure_item_terms")
+}
+
+/// §4. One schedule per FeeStructureItem. Split mechanics (percentage-based,
+/// due-date offset anchoring) live on FeePaymentScheduleInstallmentTemplate.
+model FeePaymentSchedule {
+  id                 String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String @map("school_id") @db.Uuid
+  feeStructureItemId String @unique @map("fee_structure_item_id") @db.Uuid
+  installmentCount   Int    @map("installment_count") @db.SmallInt
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  feeStructureItem FeeStructureItem                        @relation(fields: [feeStructureItemId], references: [id])
+  templates        FeePaymentScheduleInstallmentTemplate[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, feeStructureItemId])
+  @@map("fee_payment_schedules")
+}
+
+/// §4. Percentage-based split (not fixed amounts) — percentages for one
+/// schedule must sum to 100.00, enforced by a CHECK/application rule, not
+/// expressible per-row here. due_date_offset_days is measured from
+/// AcademicTerm.start_date (PER_TERM/CUSTOM) or the year's earliest term
+/// (ANNUAL/ONE_TIME) — a service-layer computation, not a schema FK.
+model FeePaymentScheduleInstallmentTemplate {
+  schoolId             String  @map("school_id") @db.Uuid
+  feePaymentScheduleId String  @map("fee_payment_schedule_id") @db.Uuid
+  sequenceNumber       Int     @map("sequence_number") @db.SmallInt
+  percentage           Decimal @db.Decimal(5, 2)
+  dueDateOffsetDays    Int     @map("due_date_offset_days")
+
+  feePaymentSchedule FeePaymentSchedule @relation(fields: [feePaymentScheduleId], references: [id])
+
+  @@id([feePaymentScheduleId, sequenceNumber])
+  @@map("fee_payment_schedule_installment_templates")
+}
+
+/// §5. A student's financial obligation — distinct from the fee definition
+/// (FeeStructureItem) and any payment. No stored status: payment status is
+/// derived from this fee's Installments, not duplicated here.
+model StudentFee {
+  id                 String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String  @map("school_id") @db.Uuid
+  studentId          String  @map("student_id") @db.Uuid
+  feeStructureItemId String  @map("fee_structure_item_id") @db.Uuid
+  academicTermId     String? @map("academic_term_id") @db.Uuid
+  amount             Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  student          Student          @relation(fields: [studentId], references: [id])
+  feeStructureItem FeeStructureItem @relation(fields: [feeStructureItemId], references: [id])
+  academicTerm     AcademicTerm?    @relation(fields: [academicTermId], references: [id])
+  installments     Installment[]
+  feeAdjustments   FeeAdjustment[]
+
+  @@unique([schoolId, id])
+  @@map("student_fees")
+}
+
+/// §6. Explicit, stored rows — not derived from cumulative payments, §19.2.
+/// Paid/unpaid status for a given row IS derived (from its payment
+/// allocations), deliberately distinct from that principle — no status
+/// column here.
+model Installment {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  studentFeeId   String   @map("student_fee_id") @db.Uuid
+  sequenceNumber Int      @map("sequence_number") @db.SmallInt
+  amount         Decimal  @db.Decimal(12, 2)
+  dueDate        DateTime @map("due_date") @db.Date
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  studentFee         StudentFee          @relation(fields: [studentFeeId], references: [id])
+  paymentAllocations PaymentAllocation[]
+
+  @@unique([schoolId, id])
+  @@unique([studentFeeId, sequenceNumber])
+  @@index([schoolId, dueDate])
+  @@map("installments")
+}
+
+/// §7. Never edited or deleted after creation — a mistaken adjustment is
+/// corrected with another row, not a mutation of this one.
+model FeeAdjustment {
+  id               String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId         String            @map("school_id") @db.Uuid
+  studentFeeId     String            @map("student_fee_id") @db.Uuid
+  adjustmentType   FeeAdjustmentType @map("adjustment_type")
+  amount           Decimal?          @db.Decimal(12, 2)
+  reason           String
+  approvedByUserId String            @map("approved_by_user_id") @db.Uuid
+  approvedAt       DateTime          @map("approved_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  studentFee     StudentFee @relation(fields: [studentFeeId], references: [id])
+  approvedByUser User       @relation("FeeAdjustmentApprovedBy", fields: [approvedByUserId], references: [id])
+
+  @@unique([schoolId, id])
+  @@map("fee_adjustments")
+}
+
+/// §8. A student's overpayment credit balance, §19.4. sourcePaymentId is a
+/// real FK into Payment (payments-receipts domain, appended next) — the
+/// relation and Payment's back-relation are wired there, since Payment
+/// doesn't exist in this file yet at this point in the build.
+model StudentCredit {
+  id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId        String  @map("school_id") @db.Uuid
+  studentId       String  @map("student_id") @db.Uuid
+  amount          Decimal @db.Decimal(12, 2)
+  remainingAmount Decimal @map("remaining_amount") @db.Decimal(12, 2)
+  sourcePaymentId String  @map("source_payment_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  student            Student             @relation(fields: [studentId], references: [id])
+  sourcePayment      Payment             @relation("StudentCreditSourcePayment", fields: [sourcePaymentId], references: [id])
+  paymentAllocations PaymentAllocation[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, studentId])
+  @@map("student_credits")
+}

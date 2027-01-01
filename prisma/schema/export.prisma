@@ -1,0 +1,101 @@
+// =============================================================================
+// Export domain
+// Spec: docs/architecture/export-domain-model.md (§23.1–§23.3, entity spec)
+//
+// SchoolExportJob is school-owned; PlatformExportJob is platform-global (no
+// school_id, no RLS) — mirrors the SchoolAuditLog/PlatformAuditLog split,
+// not a single table with a dual-actor CHECK.
+// =============================================================================
+
+enum SchoolExportType {
+  STUDENT_RECORDS
+  CLASS_LISTS
+  ACADEMIC_DATA
+  FEE_STRUCTURES_AND_OBLIGATIONS
+  PAYMENT_HISTORY_AND_RECEIPTS
+  OUTSTANDING_BALANCES
+  SCHOLARSHIPS_AND_DISCOUNTS
+  STAFF_RECORDS
+  FINANCIAL_SUMMARIES
+
+  @@map("school_export_type")
+}
+
+enum PlatformExportType {
+  REGISTERED_SCHOOLS
+  SCHOOL_ACTIVITY_SUMMARIES
+  PLATFORM_USAGE_STATISTICS
+  PLATFORM_AUDIT_LOGS
+  PLATFORM_FINANCIAL_RECORDS
+
+  @@map("platform_export_type")
+}
+
+enum ExportFormat {
+  CSV
+  XLSX
+  PDF
+  JSON
+
+  @@map("export_format")
+}
+
+enum ExportJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  EXPIRED
+
+  @@map("export_job_status")
+}
+
+/// §1. export_type is NOT "no fixed catalogue" data — same flagged design
+/// choice as ImportBatch.importType — it selects a permission and a
+/// query/formatting code path.
+model SchoolExportJob {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String           @map("school_id") @db.Uuid
+  exportType        SchoolExportType @map("export_type")
+  format            ExportFormat
+  filters           Json?
+  status            ExportJobStatus
+  requestedByUserId String           @map("requested_by_user_id") @db.Uuid
+  requestedAt       DateTime         @map("requested_at") @db.Timestamptz
+  completedAt       DateTime?        @map("completed_at") @db.Timestamptz
+  fileStorageKey    String?          @map("file_storage_key")
+  expiresAt         DateTime?        @map("expires_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school          School @relation(fields: [schoolId], references: [id])
+  requestedByUser User   @relation("SchoolExportJobRequestedBy", fields: [requestedByUserId], references: [id])
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@map("school_export_jobs")
+}
+
+/// §2. Platform-global, no school_id, no RLS — same category as
+/// PlatformAuditLog/ServicePlan.
+model PlatformExportJob {
+  id                        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  exportType                PlatformExportType @map("export_type")
+  format                    ExportFormat
+  filters                   Json?
+  status                    ExportJobStatus
+  requestedByPlatformUserId String             @map("requested_by_platform_user_id") @db.Uuid
+  requestedAt               DateTime           @map("requested_at") @db.Timestamptz
+  completedAt               DateTime?          @map("completed_at") @db.Timestamptz
+  fileStorageKey            String?            @map("file_storage_key")
+  expiresAt                 DateTime?          @map("expires_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  requestedByPlatformUser PlatformUser @relation("PlatformExportJobRequestedBy", fields: [requestedByPlatformUserId], references: [id])
+
+  @@index([status])
+  @@map("platform_export_jobs")
+}

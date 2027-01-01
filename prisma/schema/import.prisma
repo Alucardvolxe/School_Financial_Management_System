@@ -1,0 +1,96 @@
+// =============================================================================
+// Import domain
+// Spec: docs/architecture/import-domain-model.md (§22.1–§22.3, entity spec)
+//
+// ImportRowResult.createdEntityId is a deliberately loose, polymorphic
+// reference (target table varies by import_type) — not a Prisma relation,
+// by design, not because the target domain doesn't exist yet. No raw-SQL
+// composite FK is owed here for that field.
+// =============================================================================
+
+enum ImportType {
+  STUDENT_ONBOARDING
+  ACADEMIC_PROMOTION
+
+  @@map("import_type")
+}
+
+enum ImportBatchStatus {
+  UPLOADED
+  VALIDATING
+  PREVIEW_READY
+  QUEUED
+  PROCESSING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  FAILED
+
+  @@map("import_batch_status")
+}
+
+enum ImportRowStatus {
+  PENDING
+  VALID
+  INVALID
+  DUPLICATE
+  COMMITTED
+
+  @@map("import_row_status")
+}
+
+/// §1. import_type is NOT "no fixed catalogue" data — it selects a
+/// validation/commit code path, §22's own flagged design choice.
+model ImportBatch {
+  id                    String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId              String            @map("school_id") @db.Uuid
+  importType            ImportType        @map("import_type")
+  fileName              String            @map("file_name")
+  fileStorageKey        String            @map("file_storage_key")
+  status                ImportBatchStatus
+  totalRowCount         Int?              @map("total_row_count")
+  validRowCount         Int?              @map("valid_row_count")
+  skippedRowCount       Int?              @map("skipped_row_count")
+  uploadedByUserId      String            @map("uploaded_by_user_id") @db.Uuid
+  uploadedAt            DateTime          @map("uploaded_at") @db.Timestamptz
+  confirmedByUserId     String?           @map("confirmed_by_user_id") @db.Uuid
+  confirmedAt           DateTime?         @map("confirmed_at") @db.Timestamptz
+  processingStartedAt   DateTime?         @map("processing_started_at") @db.Timestamptz
+  processingCompletedAt DateTime?         @map("processing_completed_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school           School            @relation(fields: [schoolId], references: [id])
+  uploadedByUser   User              @relation("ImportBatchUploadedBy", fields: [uploadedByUserId], references: [id])
+  confirmedByUser  User?             @relation("ImportBatchConfirmedBy", fields: [confirmedByUserId], references: [id])
+  importRowResults ImportRowResult[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@map("import_batches")
+}
+
+/// §2. createdEntityType/createdEntityId are a documented loose reference,
+/// not a Prisma relation — the target table varies by the parent batch's
+/// import_type, §22.1's narrative.
+model ImportRowResult {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String          @map("school_id") @db.Uuid
+  importBatchId     String          @map("import_batch_id") @db.Uuid
+  rowNumber         Int             @map("row_number")
+  rawData           Json            @map("raw_data")
+  status            ImportRowStatus
+  errors            Json?
+  createdEntityType String?         @map("created_entity_type")
+  createdEntityId   String?         @map("created_entity_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  importBatch ImportBatch @relation(fields: [importBatchId], references: [id])
+
+  @@unique([schoolId, id])
+  @@unique([importBatchId, rowNumber])
+  @@index([importBatchId, status])
+  @@map("import_row_results")
+}

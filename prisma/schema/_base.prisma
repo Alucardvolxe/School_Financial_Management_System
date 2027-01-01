@@ -1,0 +1,31 @@
+// Prisma multi-file schema (prisma/schema/) — one file per domain, built
+// domain-by-domain, reviewed after each domain. This file (_base.prisma)
+// holds only the shared generator/datasource blocks; Prisma merges every
+// .prisma file under prisma/schema/ as if it were one schema — models and
+// enums reference freely across files. See prisma.config.ts for the
+// schema-folder path.
+//
+// Source of truth for business rules: docs/architecture/*.md — these files
+// must not drift from those documents without the docs being updated too.
+//
+// Status: ALL DOMAINS BUILT — identity-tenancy, people, academic-management,
+// fees, payments-receipts, subscription-billing, import, export (one file
+// each, alongside this one). Do not generate a migration until every
+// domain file has been reviewed and approved, and the batched raw-SQL pass
+// (composite tenant-pinning FKs, CHECK constraints, partial unique
+// indexes, RLS policies — see the per-domain notes in each file) has been
+// written.
+//
+// Build order note: people.prisma was built before academic-management.prisma
+// even though the docs present academic-management first, because
+// Enrollments.student_id (academic-management) is a real FK into Students
+// (people), and people has no dependency back onto academic-management.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}

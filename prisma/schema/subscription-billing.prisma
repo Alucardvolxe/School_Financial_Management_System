@@ -1,0 +1,370 @@
+// =============================================================================
+// Subscription & billing domain
+// Spec: docs/architecture/subscription-billing-domain-model.md (§16.1–§16.13,
+// entity spec)
+//
+// ServicePlans/PricingTierDefinitions/RestrictionStageDefinitions are
+// platform-global config (no school_id, no RLS). Everything else here is
+// school-owned. TermOperationConfirmations.academicTermId is a real FK into
+// AcademicTerm (academic-management domain, built earlier). The CHECK
+// constraints (PricingTierDefinitions non-overlap/no-gap; exactly-one-of on
+// SubscriptionPayments' two target references; disabled_feature_keys never
+// containing a reserved baseline key) are NOT expressible in Prisma and are
+// added via raw SQL in the migration, batched with the rest of this
+// project's raw-SQL work.
+// =============================================================================
+
+enum PricingModel {
+  PER_UNIT
+  TIERED
+
+  @@map("pricing_model")
+}
+
+enum PopulationType {
+  STUDENT
+  STAFF
+
+  @@map("population_type")
+}
+
+enum RestrictionStage {
+  NORMAL
+  GRACE_PERIOD
+  SUSPENDED
+
+  @@map("restriction_stage")
+}
+
+enum PlanChangeType {
+  UPGRADE
+  DOWNGRADE
+
+  @@map("plan_change_type")
+}
+
+enum PlanChangeStatus {
+  PENDING_APPROVAL
+  APPROVED_AWAITING_PAYMENT
+  ACTIVE
+  EXPIRED
+  REJECTED
+
+  @@map("plan_change_status")
+}
+
+enum TermOperationStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED_OPERATED
+  CONFIRMED_NOT_OPERATED
+  ASSUMED_OPERATED_TIMEOUT
+
+  @@map("term_operation_status")
+}
+
+enum SnapshotStatus {
+  CAPTURED
+  UNDER_REVIEW
+  DISPUTED
+  LOCKED
+
+  @@map("snapshot_status")
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED_VIA_RECOUNT
+  RESOLVED_UPHELD_ORIGINAL
+  UNRESOLVED_AT_LOCK
+
+  @@map("dispute_status")
+}
+
+enum InvoiceStatus {
+  FINALIZED
+  PAID
+  OVERDUE
+  VOIDED
+  CORRECTED
+
+  @@map("invoice_status")
+}
+
+enum SubscriptionPaymentMethod {
+  BANK_TRANSFER
+  MOBILE_MONEY
+  CASH
+  CHEQUE
+  OTHER
+
+  @@map("subscription_payment_method")
+}
+
+enum SubscriptionPaymentStatus {
+  RECORDED
+  VOIDED
+
+  @@map("subscription_payment_status")
+}
+
+/// §1. Platform-global config, no school_id, no RLS. No fixed catalogue —
+/// ordinary platform-management-editable rows, §16.7.
+model ServicePlan {
+  id                  String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String       @unique
+  studentPricingModel PricingModel @map("student_pricing_model")
+  studentPerUnitRate  Decimal?     @map("student_per_unit_rate") @db.Decimal(12, 2)
+  staffPricingModel   PricingModel @map("staff_pricing_model")
+  staffPerUnitRate    Decimal?     @map("staff_per_unit_rate") @db.Decimal(12, 2)
+  trialTerms          Int          @map("trial_terms") @db.SmallInt
+  gracePeriodDays     Int          @map("grace_period_days") @db.SmallInt
+  isActive            Boolean      @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  pricingTierDefinitions      PricingTierDefinition[]
+  restrictionStageDefinitions RestrictionStageDefinition[]
+  schoolSubscriptions         SchoolSubscription[]
+  planChangeRequests          SubscriptionPlanChangeRequest[]
+  subscriptionInvoices        SubscriptionInvoice[]
+
+  @@map("service_plans")
+}
+
+/// §2. One row per population-count band. Non-overlap/no-gap CHECK is raw
+/// SQL — see the domain-level note above.
+model PricingTierDefinition {
+  id             String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  servicePlanId  String         @map("service_plan_id") @db.Uuid
+  populationType PopulationType @map("population_type")
+  minCount       Int            @map("min_count")
+  maxCount       Int?           @map("max_count")
+  price          Decimal        @db.Decimal(12, 2)
+
+  servicePlan ServicePlan @relation(fields: [servicePlanId], references: [id])
+
+  @@index([servicePlanId, populationType, minCount])
+  @@map("pricing_tier_definitions")
+}
+
+/// §3. Ordered graduated-restriction ladder, per plan. No fixed catalogue —
+/// platform management defines/reorders stages at runtime, §16.8.
+model RestrictionStageDefinition {
+  id                  String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  servicePlanId       String @map("service_plan_id") @db.Uuid
+  stageOrder          Int    @map("stage_order") @db.SmallInt
+  name                String
+  durationDays        Int?   @map("duration_days") @db.SmallInt
+  disabledFeatureKeys Json   @map("disabled_feature_keys")
+
+  servicePlan ServicePlan @relation(fields: [servicePlanId], references: [id])
+
+  @@unique([servicePlanId, stageOrder])
+  @@map("restriction_stage_definitions")
+}
+
+/// §4. One row per school — current plan, trial status, restriction
+/// position. School-owned. trialTermsTotal is snapshotted at creation,
+/// never redrifts with later ServicePlan.trialTerms changes.
+model SchoolSubscription {
+  id                        String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                  String           @unique @map("school_id") @db.Uuid
+  servicePlanId             String           @map("service_plan_id") @db.Uuid
+  trialTermsTotal           Int              @map("trial_terms_total") @db.SmallInt
+  trialTermsConsumed        Int              @map("trial_terms_consumed") @db.SmallInt
+  restrictionStage          RestrictionStage @map("restriction_stage")
+  restrictionStageEnteredAt DateTime         @map("restriction_stage_entered_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school      School      @relation(fields: [schoolId], references: [id])
+  servicePlan ServicePlan @relation(fields: [servicePlanId], references: [id])
+
+  @@map("school_subscriptions")
+}
+
+/// §5. Upgrade/downgrade requests, both requiring platform approval, §16.11.
+model SubscriptionPlanChangeRequest {
+  id                       String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                 String           @map("school_id") @db.Uuid
+  requestedServicePlanId   String           @map("requested_service_plan_id") @db.Uuid
+  changeType               PlanChangeType   @map("change_type")
+  status                   PlanChangeStatus
+  requestedByUserId        String           @map("requested_by_user_id") @db.Uuid
+  requestedAt              DateTime         @map("requested_at") @db.Timestamptz
+  reviewedByPlatformUserId String?          @map("reviewed_by_platform_user_id") @db.Uuid
+  reviewedAt               DateTime?        @map("reviewed_at") @db.Timestamptz
+  proratedAmount           Decimal?         @map("prorated_amount") @db.Decimal(12, 2)
+  paymentDeadline          DateTime?        @map("payment_deadline") @db.Timestamptz
+  effectiveAt              DateTime?        @map("effective_at") @db.Timestamptz
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  school                 School                @relation(fields: [schoolId], references: [id])
+  requestedServicePlan   ServicePlan           @relation(fields: [requestedServicePlanId], references: [id])
+  requestedByUser        User                  @relation("PlanChangeRequestedBy", fields: [requestedByUserId], references: [id])
+  reviewedByPlatformUser PlatformUser?         @relation("PlanChangeReviewedBy", fields: [reviewedByPlatformUserId], references: [id])
+  subscriptionPayments   SubscriptionPayment[]
+
+  @@index([schoolId, status])
+  @@map("subscription_plan_change_requests")
+}
+
+/// §6. One row per academic term per school, tracking whether it counted
+/// toward billing. academicTermId is a real FK into AcademicTerm
+/// (academic-management domain).
+model TermOperationConfirmation {
+  id                               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                         String              @map("school_id") @db.Uuid
+  academicTermId                   String              @map("academic_term_id") @db.Uuid
+  status                           TermOperationStatus
+  autoFlaggedAt                    DateTime            @map("auto_flagged_at") @db.Timestamptz
+  confirmedByUserId                String?             @map("confirmed_by_user_id") @db.Uuid
+  confirmedAt                      DateTime?           @map("confirmed_at") @db.Timestamptz
+  flaggedForPlatformReview         Boolean             @map("flagged_for_platform_review")
+  platformReviewedByPlatformUserId String?             @map("platform_reviewed_by_platform_user_id") @db.Uuid
+  platformReviewedAt               DateTime?           @map("platform_reviewed_at") @db.Timestamptz
+
+  academicTerm                   AcademicTerm        @relation(fields: [academicTermId], references: [id])
+  confirmedByUser                User?               @relation("TermOperationConfirmedBy", fields: [confirmedByUserId], references: [id])
+  platformReviewedByPlatformUser PlatformUser?       @relation("TermOperationPlatformReviewedBy", fields: [platformReviewedByPlatformUserId], references: [id])
+  populationSnapshot             PopulationSnapshot?
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicTermId])
+  @@map("term_operation_confirmations")
+}
+
+/// §7. Billable student/staff population for one operated term. Immutable
+/// once LOCKED, with one confirmed exception: student_count/staff_count can
+/// be updated pre-lock as the result of a dispute recount.
+model PopulationSnapshot {
+  id                          String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                    String         @map("school_id") @db.Uuid
+  termOperationConfirmationId String         @unique @map("term_operation_confirmation_id") @db.Uuid
+  status                      SnapshotStatus
+  studentCount                Int            @map("student_count")
+  staffCount                  Int            @map("staff_count")
+  capturedAt                  DateTime       @map("captured_at") @db.Timestamptz
+  reviewDeadline              DateTime?      @map("review_deadline") @db.Timestamptz
+  lockedAt                    DateTime?      @map("locked_at") @db.Timestamptz
+  flaggedForPlatformReview    Boolean        @map("flagged_for_platform_review")
+
+  termOperationConfirmation TermOperationConfirmation   @relation(fields: [termOperationConfirmationId], references: [id])
+  disputes                  PopulationSnapshotDispute[]
+  subscriptionInvoice       SubscriptionInvoice?
+
+  @@unique([schoolId, id])
+  @@map("population_snapshots")
+}
+
+/// §8. Resolved by recounting against current Enrollment/Staff records, not
+/// a manual platform override — one source of truth for the count.
+model PopulationSnapshotDispute {
+  id                       String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  populationSnapshotId     String        @map("population_snapshot_id") @db.Uuid
+  schoolId                 String        @map("school_id") @db.Uuid
+  raisedByUserId           String        @map("raised_by_user_id") @db.Uuid
+  raisedAt                 DateTime      @map("raised_at") @db.Timestamptz
+  reason                   String
+  status                   DisputeStatus
+  verifiedByPlatformUserId String?       @map("verified_by_platform_user_id") @db.Uuid
+  verifiedAt               DateTime?     @map("verified_at") @db.Timestamptz
+  recountedStudentCount    Int?          @map("recounted_student_count")
+  recountedStaffCount      Int?          @map("recounted_staff_count")
+  resolvedAt               DateTime?     @map("resolved_at") @db.Timestamptz
+
+  populationSnapshot     PopulationSnapshot @relation(fields: [populationSnapshotId], references: [id])
+  raisedByUser           User               @relation("PopulationSnapshotDisputeRaisedBy", fields: [raisedByUserId], references: [id])
+  verifiedByPlatformUser PlatformUser?      @relation("PopulationSnapshotDisputeVerifiedBy", fields: [verifiedByPlatformUserId], references: [id])
+
+  @@map("population_snapshot_disputes")
+}
+
+/// §9. Generated once a PopulationSnapshot locks. Immutable once finalized;
+/// corrections via InvoiceAdjustments, not editing or void-and-reissue.
+model SubscriptionInvoice {
+  id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId             String        @map("school_id") @db.Uuid
+  populationSnapshotId String        @unique @map("population_snapshot_id") @db.Uuid
+  servicePlanId        String        @map("service_plan_id") @db.Uuid
+  studentCharge        Decimal       @map("student_charge") @db.Decimal(12, 2)
+  staffCharge          Decimal       @map("staff_charge") @db.Decimal(12, 2)
+  totalAmount          Decimal       @map("total_amount") @db.Decimal(12, 2)
+  status               InvoiceStatus
+  finalizedAt          DateTime      @map("finalized_at") @db.Timestamptz
+  paymentDeadline      DateTime      @map("payment_deadline") @db.Timestamptz
+  paidAt               DateTime?     @map("paid_at") @db.Timestamptz
+
+  populationSnapshot   PopulationSnapshot    @relation(fields: [populationSnapshotId], references: [id])
+  servicePlan          ServicePlan           @relation(fields: [servicePlanId], references: [id])
+  invoiceAdjustments   InvoiceAdjustment[]
+  subscriptionPayments SubscriptionPayment[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@index([paymentDeadline])
+  @@map("subscription_invoices")
+}
+
+/// §10. Additive correction record layered on top of an already-finalized
+/// invoice — never a retroactive edit.
+model InvoiceAdjustment {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subscriptionInvoiceId   String   @map("subscription_invoice_id") @db.Uuid
+  schoolId                String   @map("school_id") @db.Uuid
+  adjustmentAmount        Decimal  @map("adjustment_amount") @db.Decimal(12, 2)
+  reason                  String
+  createdByPlatformUserId String   @map("created_by_platform_user_id") @db.Uuid
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  subscriptionInvoice   SubscriptionInvoice @relation(fields: [subscriptionInvoiceId], references: [id])
+  createdByPlatformUser PlatformUser        @relation("InvoiceAdjustmentCreatedBy", fields: [createdByPlatformUserId], references: [id])
+
+  @@map("invoice_adjustments")
+}
+
+/// §11. Manual recording for v1 — no payment-gateway integration yet.
+/// Exactly one of subscriptionInvoiceId/subscriptionPlanChangeRequestId is
+/// set — CHECK is raw SQL, see the domain-level note above.
+model SubscriptionPayment {
+  id                              String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                        String                    @map("school_id") @db.Uuid
+  subscriptionInvoiceId           String?                   @map("subscription_invoice_id") @db.Uuid
+  subscriptionPlanChangeRequestId String?                   @map("subscription_plan_change_request_id") @db.Uuid
+  amount                          Decimal                   @db.Decimal(12, 2)
+  method                          SubscriptionPaymentMethod
+  reference                       String?
+  recordedByPlatformUserId        String                    @map("recorded_by_platform_user_id") @db.Uuid
+  recordedAt                      DateTime                  @map("recorded_at") @db.Timestamptz
+  status                          SubscriptionPaymentStatus
+
+  subscriptionInvoice           SubscriptionInvoice?           @relation(fields: [subscriptionInvoiceId], references: [id])
+  subscriptionPlanChangeRequest SubscriptionPlanChangeRequest? @relation(fields: [subscriptionPlanChangeRequestId], references: [id])
+  recordedByPlatformUser        PlatformUser                   @relation("SubscriptionPaymentRecordedBy", fields: [recordedByPlatformUserId], references: [id])
+
+  @@index([subscriptionInvoiceId])
+  @@map("subscription_payments")
+}
+
+/// §12. Platform-imposed feature restrictions, independent of subscription
+/// status — lifting one never lifts the other, §16.10.
+model ManualPlatformRestriction {
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                String    @map("school_id") @db.Uuid
+  restrictedFeatureKeys   Json      @map("restricted_feature_keys")
+  reason                  String
+  imposedByPlatformUserId String    @map("imposed_by_platform_user_id") @db.Uuid
+  imposedAt               DateTime  @map("imposed_at") @db.Timestamptz
+  liftedByPlatformUserId  String?   @map("lifted_by_platform_user_id") @db.Uuid
+  liftedAt                DateTime? @map("lifted_at") @db.Timestamptz
+
+  school                School        @relation(fields: [schoolId], references: [id])
+  imposedByPlatformUser PlatformUser  @relation("ManualRestrictionImposedBy", fields: [imposedByPlatformUserId], references: [id])
+  liftedByPlatformUser  PlatformUser? @relation("ManualRestrictionLiftedBy", fields: [liftedByPlatformUserId], references: [id])
+
+  @@map("manual_platform_restrictions")
+}
