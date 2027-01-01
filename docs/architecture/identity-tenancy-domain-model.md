@@ -57,7 +57,7 @@ One-to-one with `Schools`. Kept separate from `Schools` so school-configurable p
 | `currency_code` | text (ISO 4217) | yes | Must be a valid ISO 4217 code — see §F. Whether this is school-configurable or fixed platform-wide to `GHS` in v1 is unresolved — see §12 item 4. The column exists either way; what varies is whether the application ever lets a school change it |
 | `timezone` | text (IANA tz) | yes | Whether this is school-configurable or fixed to `Africa/Accra` in v1 is unresolved — see §12 item 5 |
 | `academic_year_start_month` | smallint | no | Must be between 1 and 12 when populated — see §F. Belongs to the academic domain conceptually, but is a school-level setting, so is placed here rather than left unhomed until that domain is specified |
-| `receipt_number_prefix` | text | no | Feeds the Stage 6 receipt-numbering design, which is itself unresolved per the source of truth's existing unresolved-decisions table (per-school/per-year/per-calendar-year numbering). This column only reserves a place for a per-school prefix if that design needs one — it does not imply a numbering scheme |
+| `receipt_number_prefix` | text | no | Receipt numbering itself is now confirmed — per school, per academic year, via a database-level sequence (`payments-receipts-domain-model.md` §2, `fees-domain-model.md` §19.6) — and that design does not use or require a prefix. This column remains reserved for an optional display-formatting convenience (e.g. rendering a receipt number as `RCT-2025-0001`) if a school wants one; it is not part of the uniqueness/sequence mechanism itself and not wired into that design yet |
 
 Keys/indexes: PK `id`; unique `school_id`.
 
@@ -69,9 +69,9 @@ RLS: school-owned; row visible/writable only to users whose session `school_id` 
 
 ### Person record vs. authentication identity
 
-A `Users` row is an **authentication identity**, not a person record, and — corrected in this revision — a `Users` row should exist **only when an authentication account is actually being provisioned** for someone, not as a default side effect of giving a person a role in the school. A teacher, staff member, administrator or management user who does not need to sign in does not get a `Users` row at all; their profile data lives in the relevant domain entity (`Teachers`, `Staff`, and so on — out of scope for this document, per source of truth §6.3) independently of whether any authentication identity exists for them. If and when that person needs portal access, a `Users` row is created for them at that point, through the provisioning process described below — not retroactively discovered by relaxing a nullable column.
+A `Users` row is an **authentication identity**, not a person record, and — corrected in this revision — a `Users` row should exist **only when an authentication account is actually being provisioned** for someone, not as a default side effect of giving a person a role in the school. A staff member (teaching or non-teaching — there is no separate `Teachers` entity, confirmed in `people-domain-model.md` §18.1), administrator or management user who does not need to sign in does not get a `Users` row at all; their profile data lives in `Staff` (out of scope for this document, per source of truth §6.3; fully specified in `people-domain-model.md` §4) independently of whether any authentication identity exists for them. If and when that person needs portal access, a `Users` row is created for them at that point, through the provisioning process described below — not retroactively discovered by relaxing a nullable column.
 
-The `Students` entity (person/people domain) is likewise explicitly **out of scope for this specification**. It will be defined when the student domain is specified (source of truth §6.3) and may optionally reference a `Users.id` on the rare occasion a student-facing login is provisioned. Nothing in this document should be read as defining how `Students`, `Teachers`, or `Staff` work — only how an authentication identity works once one is needed.
+The `Students` entity (person/people domain) is likewise explicitly **out of scope for this specification**. It is fully specified in `people-domain-model.md` §1 and, per that document's §18.3/§18.5, may optionally reference a `Users.id` on the rare occasion a student-facing login is provisioned (`Students` itself has no such link; `Staff` does, via a nullable `user_id`). Nothing in this document should be read as defining how `Students` or `Staff` work — only how an authentication identity works once one is needed.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -265,7 +265,7 @@ A platform administrator holding permission (1) must not thereby gain (2) or (3)
 
 ---
 
-## 11. `PlatformUserRoles` / 12. `PlatformRolePermissions`
+## 11. `PlatformUserRoles` / `PlatformRolePermissions`
 
 Structurally identical to `UserRoles`/`RolePermissions` but without any tenant dimension. **Composite primary keys**, no surrogate `id`, per the conventions section.
 
@@ -358,7 +358,7 @@ Keys/indexes: PK `id`; the new `corrects_audit_log_id` FK; index `(occurred_at D
 
 ## 15. Shared audit infrastructure (architectural note)
 
-`SchoolAuditLogs` and `PlatformAuditLogs` are specified here because the identity/tenancy domain is the first domain being designed, but audit logging itself is infrastructure the whole modular monolith depends on. Every domain named in source of truth §6 that performs a sensitive action needs to write audit events: student records, fee structures, payments, receipts, financial adjustments, data exports, and others not yet specified.
+`SchoolAuditLogs` and `PlatformAuditLogs` are specified here because the identity/tenancy domain is the first domain being designed, but audit logging itself is infrastructure the whole modular monolith depends on. Every domain named in source of truth §6 that performs a sensitive action needs to write audit events: student records ([`people-domain-model.md`](./people-domain-model.md)), fee structures and adjustments ([`fees-domain-model.md`](./fees-domain-model.md)), payments and receipts ([`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md)), data exports ([`export-domain-model.md`](./export-domain-model.md)), and subscription billing ([`subscription-billing-domain-model.md`](./subscription-billing-domain-model.md)) — all now specified, each reusing this same shared audit service rather than inventing its own.
 
 The expected conceptual shape:
 

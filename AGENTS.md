@@ -14,9 +14,10 @@ Operational instructions for contributors (human or agent) working in this repos
 3. Work in small, reviewable, tested stages — follow the stage sequence in the source of truth (section 11) unless told otherwise.
 4. Inspect the existing repository before changing it. Never assume it's empty or overwrite existing work without checking.
 5. Never bypass tenant checks or Row-Level Security for convenience, trust a client-supplied `school_id`, mix platform and school roles, put business rules in UI components, silently rewrite historical financial records, or use floating-point math for money (use `Decimal`).
-6. Every schema change goes through a Prisma migration, version-controlled, reviewed. No manual production schema edits.
-7. Add or update tests for business rules and security boundaries you touch. Tenant isolation and financial correctness are non-negotiable test areas (source of truth sections 10.1–10.2).
-8. Update documentation when architecture or behavior changes.
+6. Apply the Single Responsibility Principle at module, service and function level — see source of truth §3.6 for what this means concretely in this codebase (one domain per module, split services by responsibility rather than by request shape, no function that validates + applies a business rule + persists in one body). Don't invoke it to justify splitting things that have no independent reason to change — that's "avoid unnecessary abstractions" (also §3.6), not SRP.
+7. Every schema change goes through a Prisma migration, version-controlled, reviewed. No manual production schema edits.
+8. Add or update tests for business rules and security boundaries you touch. Tenant isolation and financial correctness are non-negotiable test areas (source of truth sections 10.1–10.2).
+9. Update documentation when architecture or behavior changes.
 
 ## Repository status
 

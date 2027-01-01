@@ -19,6 +19,18 @@ Agents and developers must:
 
 This is a living document. Update it when a decision is confirmed or superseded. Record significant architectural changes as Architecture Decision Records (ADRs).
 
+**Related domain documents.** This document stays lean by design: cross-cutting architecture, the domain inventory, and the unresolved-decisions register live here; each domain's full business-rule narrative and entity specification live in their own file, linked from the relevant numbered section below.
+
+- [`identity-tenancy-domain-model.md`](./identity-tenancy-domain-model.md) — `Schools`, `Users`, roles/permissions, audit logs (§4–§5, §6.1–§6.2, §6.10)
+- [`subscription-billing-domain-model.md`](./subscription-billing-domain-model.md) — subscription & platform billing (§16)
+- [`academic-management-domain-model.md`](./academic-management-domain-model.md) — `Classes`, `AcademicYears`, `AcademicTerms`, `Enrollments` (§17)
+- [`people-domain-model.md`](./people-domain-model.md) — `Students`, `Parents`/`Guardians`, `StudentParents`, `Staff` (§18)
+- [`fees-domain-model.md`](./fees-domain-model.md) — `FeeCategories`, `FeeStructures`, `FeeStructureItems`, `FeePaymentSchedules`, `StudentFees`, `Installments`, `FeeAdjustments`, `StudentCredits` (§19)
+- [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) — `Payments`, `PaymentAllocations`, `Receipts` (§20)
+- [`carry-forward-domain-model.md`](./carry-forward-domain-model.md) — no dedicated entity; carry-forward is a query over `Installments` (§21)
+- [`import-domain-model.md`](./import-domain-model.md) — `ImportBatches`, `ImportRowResults` (§22)
+- [`export-domain-model.md`](./export-domain-model.md) — `SchoolExportJobs`, `PlatformExportJobs` (§23)
+
 ## 2. Product overview
 
 The product is a multi-school school-management and fee-recording platform. Its initial core includes school administration, student records, academic structure, fee obligations, manual payment recording, receipts, financial reporting, imports, exports, and platform-level monitoring.
@@ -151,6 +163,12 @@ The codebase must be readable, maintainable and approachable by both human devel
 
 Principles:
 
+- **Single Responsibility Principle (SRP), applied at every level, not just the module level.** A module, a service class/function, and an individual function should each have exactly one reason to change. This is not a restatement of "clear module boundaries" one level up — it applies *inside* a module too. Concretely for this codebase:
+  - A module owns one domain (§6's inventory — identity, fees, payments, subscriptions, etc.) and does not reach into another module's tables or business rules directly; it calls that module's exposed interface.
+  - Within a module, split by responsibility, not by convenience: e.g. in the fees/payments domain, fee-obligation generation, payment allocation, receipt issuance and carry-forward handling are each their own service, even though a single request (recording a payment) may call several of them in sequence. Do not grow one `PaymentsService` that also calculates allocations, issues receipts, and writes audit entries inline — compose single-purpose services instead.
+  - A function that validates input, applies a business rule, and persists the result is three responsibilities wearing one name; split it along the existing layered flow (§8: Route Handler → Validation → Application Service → Domain Rules → Repository).
+  - A changed business rule (e.g. the proration formula in §16.11) should require touching one place, not several copies of the same logic scattered by convenience.
+  - SRP is a reason to split code, not a license to create a new class/file for every verb — weigh it against "avoid unnecessary abstractions" below. If two responsibilities never change for different reasons and splitting them buys no clarity, keep them together.
 - Clear module boundaries and explicit ownership of domain logic.
 - Presentation, HTTP handling, business rules and persistence kept separate.
 - Small, focused functions and descriptive names.
@@ -162,7 +180,7 @@ Principles:
 - Documentation of non-obvious decisions.
 - No design pattern used merely for appearance.
 
-The goal is not maximal abstraction. Use the simplest design that supports the actual complexity and expected extension points.
+The goal is not maximal abstraction. Use the simplest design that supports the actual complexity and expected extension points. SRP and "avoid unnecessary abstraction" work together, not against each other: split along genuine, independent reasons to change; don't split just to have more files.
 
 ## 4. Applications, identity and roles
 
@@ -344,7 +362,7 @@ A school should have a lifecycle/status that supports approval and suspension. E
 - `Students`
 - `Parents`/`Guardians`
 - `StudentParents` (many-to-many association)
-- `Teachers`
+- `Teachers` — not a separate entity; merged into `Staff`, confirmed in [`people-domain-model.md`](./people-domain-model.md) §18.1
 - `Staff`
 
 Students may exist without login accounts. A login identity should be linked only when needed. Avoid forcing every student to be a `User`.
@@ -358,7 +376,7 @@ A student can have multiple guardians, and a guardian can have multiple students
 - `AcademicTerms`
 - `Enrollments`
 
-Classes are data records, not a hard-coded enum. Initial examples include Preschool N1/N2, Kindergarten K1/K2, Primary P1–P6 and JHS 1–3. Schools may have their own class naming/configuration.
+Classes are data records, not a hard-coded enum. Initial examples include Nursery One/Two, Kindergarten One/Two, Primary One–Six and JHS One–Three (see [`academic-management-domain-model.md`](./academic-management-domain-model.md) §17.4 for the confirmed onboarding default and naming convention). Schools may have their own class naming/configuration.
 
 Schools usually have three terms per academic year, but the number of terms must be configurable. Do not hard-code exactly three terms.
 
@@ -368,9 +386,7 @@ An enrollment associates a student with a class and academic year. Consider an e
 
 ### 6.5 Import domain
 
-- `ImportBatches`
-- `ImportErrors`
-- `ImportRowResults`
+- `ImportBatches`, `ImportRowResults` — `ImportErrors` is not a separate entity; folded into `ImportRowResults`, confirmed in [`import-domain-model.md`](./import-domain-model.md) §22.1.
 
 Supported import formats: CSV, XLS and XLSX.
 
@@ -404,7 +420,7 @@ Schools may add students after the semester starts through manual individual reg
 - `FeeStructureItems`
 - `StudentFees`
 - `FeeAdjustments`
-- `FeePaymentSchedules` (or a more explicit installment entity)
+- `FeePaymentSchedules` — generates explicit `Installments` rows, confirmed in [`fees-domain-model.md`](./fees-domain-model.md) §19.2
 
 A fee definition, a student's financial obligation and a payment are separate concepts.
 
@@ -418,7 +434,7 @@ Administrators need control over due dates and installment schedules. Do not ass
 
 Fee structure changes must not silently rewrite previously generated student obligations. Historical obligations should preserve the amount that was assigned at the time. Corrections should use explicit adjustments or controlled correction workflows with an audit trail.
 
-Scholarships and discounts should be represented as individual adjustments, not by changing the base fee structure. An adjustment should record type, amount or calculation basis, reason, approver and timestamp. The administrator should be able to select which fee categories an adjustment applies to. Exact adjustment types and calculation rules remain to be finalized.
+Scholarships and discounts should be represented as individual adjustments, not by changing the base fee structure. An adjustment should record type, amount or calculation basis, reason, approver and timestamp. The administrator should be able to select which fee categories an adjustment applies to. Adjustment types are now confirmed — `SCHOLARSHIP_DISCOUNT`/`WAIVER`/`CORRECTION`, administrator-approved, mandatory reason — [`fees-domain-model.md`](./fees-domain-model.md) §19.5.
 
 For late admissions, administrators determine the applicable fees. Support individual overrides/adjustments with an audit trail rather than hard-coded proration.
 
@@ -429,35 +445,28 @@ Use PostgreSQL decimal/numeric values and Prisma `Decimal` (for example `Decimal
 - `Payments`
 - `PaymentAllocations`
 - `Receipts`
-- Potential installment allocation entity if installment-level reconciliation is required.
+
+Installment-level reconciliation is required and resolved: `Installments` is an explicit entity (fees domain, [`fees-domain-model.md`](./fees-domain-model.md) §19.2), and `PaymentAllocations` references `Installments` directly, confirmed in [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §3.
 
 Teachers initially record cash payments manually.
 
 A payment is a transaction; a fee is an obligation. One payment may cover multiple obligations, and one obligation may receive multiple payments. This many-to-many relationship is represented by `PaymentAllocations`.
 
-Payment records should include at least: student, amount, payment date, recorded-by user, payment method, reference/notes where relevant, status.
+Payment records should include at least: student, amount, payment date, recorded-by user, payment method, reference/notes where relevant, status. Full field list confirmed in [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §1.
 
-Initial payment method is cash. Design for future methods without pretending online payments are part of the initial release.
+Initial payment method is cash in practice, but the confirmed `method` enum also covers bank transfer, mobile money, cheque and other ([`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §20.2) — design for future methods without pretending online payments are part of the initial release.
 
-Payment allocation must be validated and performed transactionally. The sum of allocations must reconcile with the payment according to the chosen policy. Do not permit over-allocation or silently lose unallocated money. The overpayment/credit policy still needs a decision.
+Payment allocation is validated and performed transactionally. The sum of allocations must reconcile with the payment; over-allocation is rejected and an unallocated excess becomes student credit, not lost money — confirmed in [`fees-domain-model.md`](./fees-domain-model.md) §19.3–§19.4 and [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §3.
 
-Payment allocation strategy is not yet confirmed. Possible approaches discussed:
+Payment allocation strategy, confirmed: manual allocation by the recording staff member, with an oldest-outstanding-first default suggestion — [`fees-domain-model.md`](./fees-domain-model.md) §19.3.
 
-- Manual allocation by an administrator/teacher.
-- Automatic oldest-outstanding-first allocation.
-- Category-priority allocation.
+Every payment generates a receipt, confirmed 1:1 and automatic — [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §20.1. Receipts carry a unique number, issue timestamp and status. Receipt numbering is confirmed per school, per academic year, generated via a database-level sequence for concurrency safety — [`fees-domain-model.md`](./fees-domain-model.md) §19.6, [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §2.
 
-A strategy-based design may support these policies, but the default policy must be explicitly selected before implementation.
-
-Every payment should generate a receipt. Receipts need a unique number, issue timestamp, issuer and status. Receipt numbering must be concurrency-safe and unique within the intended scope (likely per school, with a defined numbering period). Do not generate receipt numbers using an unsafe count + 1 approach.
-
-Payments and receipts must not be silently deleted or edited after finalization. Corrections should use void/reversal operations with reason, actor and timestamp.
+Payments and receipts are never silently deleted or edited after finalization. Corrections use void/reversal operations with reason, actor and timestamp — confirmed in [`payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) §20.3.
 
 ### 6.8 Carry-forward domain
 
-- `BalanceCarryForwards`
-
-Outstanding balances remain associated with the academic year in which the original obligation arose, but must be visible in the student's subsequent-year financial overview.
+No dedicated entity — confirmed in [`carry-forward-domain-model.md`](./carry-forward-domain-model.md) §21.1. Outstanding balances remain associated with the academic year in which the original obligation arose (by construction — `Installments` never move) and are surfaced in the student's subsequent-year financial overview via a query across years, not a copied/summarized row.
 
 Do not duplicate the debt in a way that causes it to be counted twice.
 
@@ -469,7 +478,7 @@ A student transferring to a new school starts with a clean financial record at t
 
 ### 6.9 Export domain
 
-- `ExportJobs`
+- `SchoolExportJobs`, `PlatformExportJobs` — split from a single `ExportJobs` entity, confirmed in [`export-domain-model.md`](./export-domain-model.md) §23.3, mirroring the `SchoolAuditLogs`/`PlatformAuditLogs` split.
 
 Data export is a first-class requirement for both applications.
 
@@ -488,6 +497,23 @@ Data export is not database backup. Full database backup and disaster recovery a
 At minimum: `SchoolAuditLogs`, `PlatformAuditLogs`.
 
 Audit significant events such as: school/user creation and changes; role/permission changes; student registration and enrollment changes; import execution; fee structure changes; fee adjustments; payments and allocations; receipt issue/void; export request and download; school suspension/reactivation; platform administrator access to sensitive school records.
+
+### 6.11 Subscription and platform billing domain
+
+- `ServicePlans`
+- `PricingTierDefinitions`
+- `RestrictionStageDefinitions`
+- `SchoolSubscriptions`
+- `SubscriptionPlanChangeRequests`
+- `TermOperationConfirmations`
+- `PopulationSnapshots`
+- `PopulationSnapshotDisputes`
+- `SubscriptionInvoices`
+- `InvoiceAdjustments`
+- `SubscriptionPayments`
+- `ManualPlatformRestrictions`
+
+Purpose: what the platform charges a school to use the system — entirely separate from the money a school collects from its own students (§7.6). See §16 for the business rules and [`docs/architecture/subscription-billing-domain-model.md`](./subscription-billing-domain-model.md) for the full entity specification and ER diagram.
 
 Audit entries should identify actor, action, target/resource, timestamp and relevant context. Avoid storing secrets or unnecessary sensitive payloads.
 
@@ -535,7 +561,7 @@ Audit entries should identify actor, action, target/resource, timestamp and rele
 - Receipts are required.
 - Payment and receipt corrections must be auditable.
 - Money uses decimal/numeric representations.
-- Allocation policy and overpayment handling remain unresolved.
+- Allocation policy (manual, oldest-first default) and overpayment handling (held as student credit) are confirmed — [`fees-domain-model.md`](./fees-domain-model.md) §19.3–§19.4.
 
 ### 7.5 Financial carry-forward and transfers
 
@@ -689,18 +715,12 @@ The following questions still need explicit decisions before the relevant featur
 | School registration | Can schools self-register, or must platform staff create/approve them? | Defines school lifecycle and onboarding |
 | School roles | Exact permission catalogue and default role permissions | Avoids accidental privilege escalation |
 | Platform roles | Exact permissions for platform admin and support | Limits cross-school access |
-| Student identifiers | Are student numbers always supplied by the school? What happens if absent? | Affects onboarding and uniqueness |
-| Payment allocation | Manual, oldest-first, category priority, or configurable combination? | Determines payment workflow |
-| Overpayments | Reject, hold as student credit, or allow unapplied payment balance? | Affects ledger and reconciliation |
-| Installments | Must payments be allocated to specific installments, or can installment status be derived? | Affects schema and overdue reporting |
-| Fee structure scope | Is a fee structure created for a whole academic year with term-specific items, or separately per term? | Determines structure/item/obligation relationships |
-| Adjustments | Which adjustment types are supported initially, and who can approve them? | Affects financial controls |
-| Receipt numbering | Per school, per academic year, or calendar year? | Must be concurrency-safe and unique |
 | File storage | Which private object storage provider will hold imports/exports? | Affects upload and download implementation |
 | Retention | How long are uploaded import files, generated exports and audit records retained? | Privacy, storage and compliance |
 | Backups | Backup frequency, retention, restoration and disaster-recovery targets | Export is not a backup |
 | Currency | Is GHS the only initial currency, or can each school configure currency? | Affects money representation and reports |
 | Time zone | Is the initial default Africa/Accra, with per-school configuration? | Affects dates, due dates and reporting boundaries |
+| Notification delivery mechanism | Actual notification domain/entity design, delivery channel (email/SMS/in-app) and exact lead times — trigger events are confirmed (§16.12), the mechanism is deliberately deferred to a future dedicated notification domain | §16.12 |
 
 Do not block the initial repository scaffold on every item. However, do not implement the affected business rule until the relevant decision is made.
 
@@ -780,3 +800,51 @@ Then produce an ER diagram and review it before generating the first production-
 Do not start by generating the entire final schema from assumptions. The database is foundational; deliberate review now is cheaper than repairing incorrect financial or tenant relationships later.
 
 See [`docs/architecture/identity-tenancy-domain-model.md`](./identity-tenancy-domain-model.md) for the entity specification and ER diagram produced for this task.
+
+## 16. Subscription & billing domain
+
+Full business-rule narrative (billing cycle, operated-term definition, trial arrangement, population snapshots and review, counting rules, invoice finalization, pricing, grace period/restrictions, payment verification, entitlements vs. restrictions, upgrades/downgrades, notification triggers) and the entity specification both now live in [`docs/architecture/subscription-billing-domain-model.md`](./subscription-billing-domain-model.md) — see §16.1–§16.13 there. It is distinct from §6.6–§6.8's school fee domain: subscription billing is money schools pay the platform, not money schools collect from their own students (§7.6).
+
+Status: **Proposed, pending review.** Every business-rule question originally raised in this domain has been resolved or explicitly scoped out (see that document's decision register and "Explicitly out of scope" list). Its former forward-referenced dependencies on the academic and people domains are also reconciled now that both are fully specified — `TermOperationConfirmations.academic_term_id` is a real composite foreign key. What remains before implementation is a structural review of the document itself, not further business decisions.
+
+## 17. Academic management domain
+
+Full business-rule narrative (enrollment lifecycle, enrollment transitions, academic year/term date structure, class structure and onboarding seeding, minimum term requirement, single-current-year rule, year closure) for `Classes`, `AcademicYears`, `AcademicTerms` and `Enrollments` (§6.4) now lives in [`docs/architecture/academic-management-domain-model.md`](./academic-management-domain-model.md) — see §17.1–§17.7 there. This is the domain the subscription-billing domain's `TermOperationConfirmations` and population-counting rules already forward-reference.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written. What remains before implementation is a structural review of the document itself, not further business decisions.
+
+## 18. People and student domain
+
+Full business-rule narrative for `Students`, `Parents`/`Guardians`, `StudentParents`, `Staff` (§6.3) now lives in [`docs/architecture/people-domain-model.md`](./people-domain-model.md) — see §18.1 onward there.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written. What remains before implementation is a structural review of the document itself, not further business decisions.
+
+## 19. Fees domain
+
+Full business-rule narrative for `FeeCategories`, `FeeStructures`, `FeeStructureItems`, `FeePaymentSchedules`, `StudentFees`, `FeeAdjustments` (§6.6), plus `Installments` and `StudentCredits` (confirmed as part of this domain's own resolution, §19.2/§19.4, not originally in the §6.6 inventory), now lives in [`docs/architecture/fees-domain-model.md`](./fees-domain-model.md) — see §19.1 onward there.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written, including the installment-split mechanics (§4 there). What remains before implementation is a structural review of the document itself plus currency, a cross-cutting concern tracked separately in §12.
+
+## 20. Payments and receipts domain
+
+Full business-rule narrative for `Payments`, `PaymentAllocations`, `Receipts` (§6.7) now lives in [`docs/architecture/payments-receipts-domain-model.md`](./payments-receipts-domain-model.md) — see §20.1 onward there.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written. What remains before implementation is a structural review of the document itself, not further business decisions.
+
+## 21. Carry-forward domain
+
+Full business-rule narrative for carry-forward (§6.8 originally proposed this as a `BalanceCarryForwards` entity) now lives in [`docs/architecture/carry-forward-domain-model.md`](./carry-forward-domain-model.md) — see §21.1 onward there.
+
+Status: **Proposed, pending review.** Both business-rule questions resolved (§21.1–§21.2) — there is no `BalanceCarryForwards` entity; carry-forward is a query over unpaid `Installments` from prior years. No entity specification applies to this domain.
+
+## 22. Import domain
+
+Full business-rule narrative for `ImportBatches`, `ImportRowResults` (and the folded-in `ImportErrors` concept) (§6.5) now lives in [`docs/architecture/import-domain-model.md`](./import-domain-model.md) — see §22.1 onward there.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written. What remains before implementation is a structural review of the document itself plus the still-open file-storage-provider decision (source-of-truth §12), not further business decisions.
+
+## 23. Export domain
+
+Full business-rule narrative for `SchoolExportJobs`/`PlatformExportJobs` (originally listed as a single `ExportJobs` entity, §6.9 — split per §23.3) now lives in [`docs/architecture/export-domain-model.md`](./export-domain-model.md) — see §23.1 onward there.
+
+Status: **Proposed, pending review.** Business-rule narrative and field-level entity specification both written. What remains before implementation is a structural review of the document itself plus the still-open file-storage-provider decision (source-of-truth §12), not further business decisions.
