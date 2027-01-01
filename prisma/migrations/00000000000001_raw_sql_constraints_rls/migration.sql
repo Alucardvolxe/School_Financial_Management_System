@@ -230,7 +230,7 @@ BEGIN
   WHERE "fee_payment_schedule_id" = v_schedule_id;
 
   IF v_sum <> 100.00 THEN
-    RAISE EXCEPTION 'fee_payment_schedule_installment_templates: percentages for fee_payment_schedule_id % sum to %%, must sum to 100.00',
+    RAISE EXCEPTION 'fee_payment_schedule_installment_templates: percentages for fee_payment_schedule_id % sum to %, must sum to 100.00',
       v_schedule_id, v_sum;
   END IF;
 
