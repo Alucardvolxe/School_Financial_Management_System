@@ -1,8 +1,8 @@
 # Identity & tenancy domain model — entity specification (for review)
 
-Status: **Proposed — revision 4, pending review.** This is the planning task called out in [SOURCE_OF_TRUTH.md §15](./SOURCE_OF_TRUTH.md#15-immediate-next-planning-task). Nothing here is implemented. No Prisma schema, SQL migration, authentication code, API route or frontend component should be generated from this document until it has been reviewed and the open decisions in §12 are resolved by the product owner.
+Status: **Proposed — revision 5, pending review.** This is the planning task called out in [SOURCE_OF_TRUTH.md §15](./SOURCE_OF_TRUTH.md#15-immediate-next-planning-task). The Prisma schema and migrations (including RLS) have since been implemented from revision 4 of this document; this revision only resolves two previously-open product decisions (§12 items 2 and 3) ahead of building the authentication service itself (issue #14) — it does not reopen or redo the schema.
 
-Revision history: revision 1 raised several modeling questions as open. Revision 2 closed some of them with explicit schema corrections (global roles, composite foreign keys on `UserRoles` and `SchoolAuditLogs`). Revision 3 closed a threat-model gap between RLS and platform support access, specified the platform-support audit-insertion requirements, and tightened the audit actor-exclusivity wording. Revision 4 (this document) is a further **targeted correction pass**: it fixes an internal inconsistency in the primary-key conventions, resolves the `Users`/`PlatformUsers` authentication-state combinations explicitly (including the `PlatformUsers` invitation-lifecycle inconsistency flagged in review), and adds an explicit audit-correction mechanism. See the change summary near the end for the full list.
+Revision history: revision 1 raised several modeling questions as open. Revision 2 closed some of them with explicit schema corrections (global roles, composite foreign keys on `UserRoles` and `SchoolAuditLogs`). Revision 3 closed a threat-model gap between RLS and platform support access, specified the platform-support audit-insertion requirements, and tightened the audit actor-exclusivity wording. Revision 4 was a further targeted correction pass: it fixed an internal inconsistency in the primary-key conventions, resolved the `Users`/`PlatformUsers` authentication-state combinations explicitly, and added an explicit audit-correction mechanism. Revision 5 (this document) resolves two of the ten items in §12: the v1 authentication method (item 2) is confirmed as email + password, and login-time tenant resolution (item 3) is confirmed as school-specific login URLs. See the change summary near the end for the full list.
 
 Scope: `Schools`, `SchoolSettings`, `Users`, `Roles`, `Permissions`, `UserRoles`, `RolePermissions`, `PlatformUsers`, `PlatformRoles`, `PlatformPermissions`, `PlatformUserRoles`, `PlatformRolePermissions`, `SchoolAuditLogs`, `PlatformAuditLogs`.
 
@@ -106,17 +106,14 @@ There is no row in this table where `email` is null — under the currently-desi
 4. The user completes activation through a controlled process (the dedicated authentication/provisioning service referenced below) and establishes their password.
 5. The account transitions to `status = ACTIVE` with `password_hash` now populated.
 
-This lifecycle is a recommendation contingent on email/password being the adopted v1 method; it does not resolve §12 item 2. If a different method is eventually adopted, this lifecycle, and the combinations table above, would need to be revisited for that method's own credential shape — but the general principle (a `Users` row is created only when provisioning actually begins, and `status` alone — never a credential's nullness — is what gates authentication for suspended/deactivated accounts) is expected to hold regardless of method.
+This lifecycle assumes email/password, now confirmed as the v1 method (§12 item 2, revision 5). If a different/additional method were ever adopted later, this lifecycle and the combinations table above would need revisiting for that method's own credential shape — but the general principle (a `Users` row is created only when provisioning actually begins, and `status` alone — never a credential's nullness — is what gates authentication for suspended/deactivated accounts) is expected to hold regardless of method.
 
-### Authentication design notes (v1 proposal, not yet approved)
+### Authentication design notes (v1, confirmed — revision 5)
 
-- **Method**: email and password is the proposed default authentication method for v1. This is a **recommendation**, not a confirmed decision — see §12 item 2.
+- **Method, confirmed (§12 item 2 resolved)**: email and password is the v1 authentication method, for both `Users` (school) and `PlatformUsers` (platform). No other/additional method is adopted for v1.
 - **Hashing**: passwords must be hashed with Argon2id. Plaintext password storage is never acceptable, in any environment, including development and testing.
 - **Service boundary**: authentication (verifying credentials, issuing a session) and account provisioning (creating a `Users` row, setting an initial password or invite flow) must be handled through dedicated server-side services, not through generic CRUD endpoints or direct row writes.
-- **Tenant resolution at login — unresolved, see §12 item 3.** Because `email` is unique only *within* a school (`(school_id, email)`, not globally), the login flow needs a way to determine which school's `Users` row an email belongs to before — or as part of — verifying the password. Three approaches are documented, none chosen:
-  1. **School-specific login URLs** (e.g. a subdomain or path segment derived from `Schools.slug`): the school is resolved from the URL before the login form is even submitted.
-  2. **School identifier entered at login**: the user supplies a school code/slug alongside email and password on a single shared login page.
-  3. **Another explicit mechanism** — e.g. a first step that looks up which school(s) an email appears in and disambiguates if more than one, though this risks leaking whether an email exists at a given school and would need care.
+- **Tenant resolution at login, confirmed (§12 item 3 resolved): school-specific login URLs.** Because `email` is unique only *within* a school (`(school_id, email)`, not globally), the login flow needs a way to determine which school's `Users` row an email belongs to before — or as part of — verifying the password. The school is resolved from a subdomain or path segment derived from `Schools.slug` (e.g. `greenhill.app.com/login`) before the login form is even submitted — the login page itself never asks for a school identifier, and no email-first cross-school lookup (which would risk leaking whether an email exists at a given school) is used. `PlatformUsers` authenticate through a separate, non-tenant-scoped login path (no school resolution applies).
 - **No phone authentication in v1** without a separate, explicit approval.
 
 RLS: school-owned; standard tenant policy — readable/writable only within the matching `school_id` context (see the Row-Level Security subsection below). Writes to `password_hash` must go through the authentication/provisioning service referenced above, never a generic update path.
@@ -484,8 +481,8 @@ Neither `SchoolAuditLogs.context` nor `PlatformAuditLogs.context` may contain: p
 | RLS does not verify platform-access authorization on its own | Six requirements for the eventual support-access mechanism | **Confirmed as a documented limitation/requirement** (revision 3) | Unchanged |
 | Platform permission catalogue separates aggregate view / sensitive-record view / modification | Three required categories, keys pending | **Confirmed requirement, catalogue pending** | Unchanged |
 | School registration: self-service vs. platform-provisioned | Two approaches documented, neither chosen | **Unresolved** — §12 item 1 | Unchanged |
-| v1 authentication method is email + password (school and platform) | Proposed default | **Recommendation, not confirmed** — §12 item 2 | Now explicitly covers both `Users` and `PlatformUsers`, not just `Users` |
-| Tenant resolution at login | Three approaches documented, none chosen | **Unresolved** — §12 item 3 | Unchanged |
+| v1 authentication method is email + password (school and platform) | Proposed default | **Confirmed** (revision 5) | §12 item 2 resolved |
+| Tenant resolution at login | Three approaches documented | **Confirmed: school-specific login URLs** (revision 5) | §12 item 3 resolved |
 | Currency configurability | Column exists either way; configurability undecided | **Unresolved** — §12 item 4 | Unchanged |
 | Timezone configurability | Column exists either way; configurability undecided | **Unresolved** — §12 item 5 | Unchanged |
 | Final school permission catalogue | Not invented | **Unresolved** — §12 item 6 | Unchanged |
@@ -496,20 +493,20 @@ Neither `SchoolAuditLogs.context` nor `PlatformAuditLogs.context` may contain: p
 
 ---
 
-## 12. Decisions that remain unresolved — requires product-owner approval
+## 12. Decisions — item numbering preserved across revisions for cross-reference stability (e.g. from GitHub issues)
 
-1. **School registration**: can schools self-register, or must every school be created directly by a platform administrator?
-2. **Authentication method**: do school users (and, per this revision's §8 clarification, platform users) authenticate exclusively via email and password in v1, or is another/additional method needed?
-3. **Login-time tenant resolution**: how does the login flow determine which school an email belongs to?
-4. **Currency configurability**: fixed to GHS platform-wide, or configurable per school?
-5. **Timezone configurability**: fixed to `Africa/Accra`, or configurable per school?
-6. **Final school permission catalogue**: the complete set of `Permissions.key` values and default role assignments.
-7. **Final platform permission catalogue**: the complete set of `PlatformPermissions.key` values, beyond the three required categories.
-8. **Platform custom roles**: will platform roles ever extend beyond the three seeded rows?
-9. **Platform support-access workflow**: the exact request/approval/time-limiting/expiration process and its centralized service design.
-10. **Cross-boundary audit insertion mechanism**: the specific database-level mechanism by which authorized platform support writes its `SchoolAuditLogs` row.
+1. **School registration** — **unresolved**: can schools self-register, or must every school be created directly by a platform administrator?
+2. **Authentication method** — **resolved, revision 5: email and password**, exclusively, for both school `Users` and `PlatformUsers`. No other/additional method in v1.
+3. **Login-time tenant resolution** — **resolved, revision 5: school-specific login URLs** (subdomain/path segment derived from `Schools.slug`), not a school code entered at login or an email-first lookup.
+4. **Currency configurability** — **unresolved**: fixed to GHS platform-wide, or configurable per school?
+5. **Timezone configurability** — **unresolved**: fixed to `Africa/Accra`, or configurable per school?
+6. **Final school permission catalogue** — **unresolved**: the complete set of `Permissions.key` values and default role assignments.
+7. **Final platform permission catalogue** — **unresolved**: the complete set of `PlatformPermissions.key` values, beyond the three required categories.
+8. **Platform custom roles** — **unresolved**: will platform roles ever extend beyond the three seeded rows?
+9. **Platform support-access workflow** — **unresolved**: the exact request/approval/time-limiting/expiration process and its centralized service design.
+10. **Cross-boundary audit insertion mechanism** — **unresolved**: the specific database-level mechanism by which authorized platform support writes its `SchoolAuditLogs` row.
 
-Recommendations stated elsewhere in this document (e.g. email+password as the proposed default for both `Users` and `PlatformUsers`, or the provisioning lifecycles built on that assumption) remain recommendations until the product owner confirms them here.
+Items 1 and 4–10 remain open; recommendations stated elsewhere in this document for those items remain recommendations until the product owner confirms them here.
 
 ---
 
@@ -530,6 +527,23 @@ Recommendations stated elsewhere in this document (e.g. email+password as the pr
 **What remains unresolved**: the same ten items in §12 as revision 3 — items 1–9 unchanged in substance, item 10 unchanged. Nothing in this revision resolves any of them; all corrections here are internal consistency fixes and one schema-design choice made within the document's own stated scope.
 
 **Deliverables for this revision**: this complete revision 4 document; the updated Mermaid ER diagram below; the updated decision register above; this change summary; and the unchanged list of ten items in §12 still requiring product-owner approval.
+
+---
+
+## Change summary (revision 4 → revision 5)
+
+**What changed:**
+
+- **§12 item 2 (authentication method) resolved.** Confirmed: email and password, exclusively, for both `Users` and `PlatformUsers`, in v1. No other/additional method.
+- **§12 item 3 (login-time tenant resolution) resolved.** Confirmed: school-specific login URLs (subdomain/path segment derived from `Schools.slug`) resolve the school before the login form is submitted, not a school code entered on a shared form or an email-first cross-school lookup.
+- Updated the "Authentication design notes" section (§3) from "v1 proposal, not yet approved" to confirmed, and removed the now-resolved caveats tied to those two items elsewhere in §3.
+- Updated the decision register and §12 to reflect both resolutions. §12's numbering is preserved (not renumbered down to eight items) since items 2 and 3 are referenced by number elsewhere, including GitHub issues tracking implementation work.
+
+**Why it changed**: issue #14 (implement v1 authentication) was blocked on these two product decisions; the product owner confirmed both rather than leaving implementation to guess at them.
+
+**What remains unresolved**: items 1, 4–10 — unchanged in substance from revision 4.
+
+**Deliverables for this revision**: this complete revision 5 document; the updated decision register above; this change summary; and the now-eight-item list of what still requires product-owner approval (§12, items 1 and 4–10).
 
 ---
 

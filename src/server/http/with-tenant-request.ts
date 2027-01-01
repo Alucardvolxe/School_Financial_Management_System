@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getSessionPayload } from "@/server/auth/session-cookie";
 import { withTenantContext } from "@/server/tenant-context";
 import { withErrorHandling } from "@/server/http/errors";
 
 /**
- * TEMPORARY stub: resolves the tenant for a request from an `x-school-id`
- * header. This stands in for issue #14 (authentication), which will
- * resolve the real authenticated user's school_id from their
- * session/token instead. Once #14 lands, replace this function's body
- * (not its callers) with that real resolution.
+ * Resolves the tenant for a request from its session cookie (see
+ * src/server/auth), set by the login endpoints in
+ * src/app/api/auth/. A missing/invalid/expired session, or a valid
+ * platform-user session (which has no school), both resolve to `null` --
+ * the fail-closed default `withTenantContext` already handles, not a
+ * special case here. This does not check *authorization* (permissions) --
+ * that's issue #15's job, layered on top of this.
  */
-function resolveSchoolId(request: NextRequest): string | null {
-  return request.headers.get("x-school-id");
+async function resolveSchoolId(request: NextRequest): Promise<string | null> {
+  const session = await getSessionPayload(request);
+  return session?.kind === "school_user" ? session.schoolId : null;
 }
 
 /**
@@ -23,8 +27,8 @@ function resolveSchoolId(request: NextRequest): string | null {
 export function withTenantRequest(
   handler: (request: NextRequest) => Promise<NextResponse>,
 ): (request: NextRequest) => Promise<NextResponse> {
-  return withErrorHandling((request: NextRequest) => {
-    const schoolId = resolveSchoolId(request);
+  return withErrorHandling(async (request: NextRequest) => {
+    const schoolId = await resolveSchoolId(request);
     return withTenantContext(schoolId, () => handler(request));
   });
 }
