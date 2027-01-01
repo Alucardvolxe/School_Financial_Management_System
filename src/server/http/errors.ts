@@ -96,6 +96,15 @@ function fromPrismaKnownError(exception: Prisma.PrismaClientKnownRequestError): 
     case "P2025":
       return { statusCode: 404, error: "Not Found", message: "The requested record could not be found." };
     default:
-      return { statusCode: 400, error: "Bad Request", message: "The request could not be completed." };
+      // Codes we haven't special-cased (P2024 connection-pool timeout,
+      // P2028 transaction API error, P2034 write conflict, etc.) are
+      // transient/server-side failures, not malformed client input --
+      // treat them as 500s so they get logged (see toErrorResponse) and
+      // don't tell the client to "fix" a request that was never wrong.
+      return {
+        statusCode: 500,
+        error: "Internal Server Error",
+        message: "An unexpected error occurred.",
+      };
   }
 }
