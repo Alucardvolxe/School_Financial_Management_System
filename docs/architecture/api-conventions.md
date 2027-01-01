@@ -33,6 +33,8 @@ Platform-global tables (`Role`, `Permission`, `PlatformUser`, `ServicePlan`, etc
 
 **Known gap, tracked separately:** `withTenantRequest`'s tenant resolution is currently a placeholder that reads an `x-school-id` header — there is no authentication yet (issue #14) to resolve a real authenticated user's school. Until #14 lands, nothing in this app should be exposed to untrusted callers relying on that header for access control; it only exists so the transaction/RLS mechanism itself could be built and tested end to end.
 
+**Known tradeoff:** a tenant-scoped handler's whole body runs inside one interactive transaction (`withTenantContext`'s `timeout: 15_000`), which pins one pooled connection for that long — so peak concurrent tenant requests is capped at the connection pool size, and a handler slow enough to exceed the timeout (sequential queries, a slow external call) fails even if no single query was slow. Keep handlers wrapped in `withTenantRequest` fast and DB-only, and size `DATABASE_URL`'s pool for expected concurrent request volume. If this becomes a real bottleneck, the fix is scoping a transaction per query instead of per request — a larger restructuring, not done here.
+
 ## Error handling
 
 `src/server/http/errors.ts` is the one place that turns an exception into an HTTP response, via `withErrorHandling(handler)` wrapping a route handler, or `toErrorResponse(err)` called directly in a catch block. It normalizes:
