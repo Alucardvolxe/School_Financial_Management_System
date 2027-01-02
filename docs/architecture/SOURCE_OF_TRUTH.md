@@ -710,8 +710,6 @@ The following questions still need explicit decisions before the relevant featur
 
 | Topic | Unresolved question | Why it matters |
 |---|---|---|
-| TypeScript | Confirm TypeScript as the implementation language | It has been recommended and used in the architecture direction, but should be explicitly locked |
-| Authentication | Auth.js, custom sessions or another approach? | Affects session, token and identity-domain design |
 | School registration | Can schools self-register, or must platform staff create/approve them? | Defines school lifecycle and onboarding |
 | School roles | Exact permission catalogue and default role permissions | Avoids accidental privilege escalation |
 | Platform roles | Exact permissions for platform admin and support | Limits cross-school access |

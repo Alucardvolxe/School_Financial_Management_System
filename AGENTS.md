@@ -29,7 +29,7 @@ Past the initial scaffold. A single Next.js app (App Router, TypeScript) backs b
 
 ## Stack (confirmed — see source of truth section 3.2 for the original direction, and issue #13 for where implementation diverged from it)
 
-npm; single Next.js 16 (TypeScript, App Router, Turbopack) app — route handler → service → repository → Prisma layering (see api-conventions.md); one PostgreSQL database via Prisma + Prisma Migrate, with hand-written raw-SQL migrations for constraints/triggers/RLS that Prisma's schema language can't express; Vitest for tests (no Playwright yet); Argon2id (`@node-rs/argon2`) for password hashing; `jose` for session JWTs. Zod for validation is still the confirmed direction but not yet wired into any route.
+npm; single Next.js 16 (TypeScript, App Router, Turbopack) app — route handler → service → repository → Prisma layering (see api-conventions.md); one PostgreSQL database via Prisma + Prisma Migrate, with hand-written raw-SQL migrations for constraints/triggers/RLS that Prisma's schema language can't express; Vitest for tests (no Playwright yet); Argon2id (`@node-rs/argon2`) for password hashing; `jose` for session JWTs. Zod for validation is still the confirmed direction but not yet added as a dependency or used in any route.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
