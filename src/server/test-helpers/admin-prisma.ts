@@ -13,8 +13,10 @@ import { PrismaClient } from "@prisma/client";
  * this client for fixture setup/teardown while exercising the real
  * app_role-restricted client for whatever behavior is actually under test.
  *
- * Cached on `globalThis`, same rationale as src/server/prisma.ts: avoids a
- * fresh connection pool per test file/reload instead of reusing one.
+ * Cached on `globalThis` outside production, same as src/server/prisma.ts:
+ * avoids a fresh connection pool per test file/hot-reload instead of
+ * reusing one, while still letting a production-like process (which
+ * never hot-reloads) get its own instance rather than sharing state.
  *
  * Never import this outside test files.
  */
@@ -23,4 +25,6 @@ const globalForAdminPrisma = globalThis as unknown as { adminPrisma?: PrismaClie
 export const adminPrisma =
   globalForAdminPrisma.adminPrisma ?? new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
 
-globalForAdminPrisma.adminPrisma = adminPrisma;
+if (process.env.NODE_ENV !== "production") {
+  globalForAdminPrisma.adminPrisma = adminPrisma;
+}
