@@ -710,12 +710,11 @@ The following questions still need explicit decisions before the relevant featur
 
 | Topic | Unresolved question | Why it matters |
 |---|---|---|
-| TypeScript | Confirm TypeScript as the implementation language | It has been recommended and used in the architecture direction, but should be explicitly locked |
-| Authentication | Auth.js, custom sessions or another approach? | Affects session, token and identity-domain design |
 | School registration | Can schools self-register, or must platform staff create/approve them? | Defines school lifecycle and onboarding |
 | School roles | Exact permission catalogue and default role permissions | Avoids accidental privilege escalation |
 | Platform roles | Exact permissions for platform admin and support | Limits cross-school access |
 | File storage | Which private object storage provider will hold imports/exports? | Affects upload and download implementation |
+| Database hosting | Which Postgres hosting provider (self-managed VM/Docker, RDS, Supabase, Cloud SQL, etc.)? | Determines whether `CREATE ROLE`/`ALTER ROLE` run automatically during migrations or need a manual bootstrap step — see `docs/database/role-bootstrap.md` (issue #11) |
 | Retention | How long are uploaded import files, generated exports and audit records retained? | Privacy, storage and compliance |
 | Backups | Backup frequency, retention, restoration and disaster-recovery targets | Export is not a backup |
 | Currency | Is GHS the only initial currency, or can each school configure currency? | Affects money representation and reports |
