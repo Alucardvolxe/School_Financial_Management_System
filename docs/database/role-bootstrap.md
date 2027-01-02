@@ -11,26 +11,38 @@ Both are created by `prisma/migrations/00000000000001_raw_sql_constraints_rls`:
 - **`app_role`** — what the running application connects as (`APP_DATABASE_URL`, see `src/server/prisma.ts`). Ordinary privilege: RLS applies to it in full (`rolbypassrls = false`), and its table grants are scoped per-table (full CRUD on tenant-owned tables, read-only on a few reference tables, no `DELETE` on soft-lifecycled identity tables — see the `GRANT` statements in that migration). This is the role RLS enforcement depends on; connecting as anything with `rolsuper` or `rolbypassrls` set defeats it silently (see issue #15 — this was a real, previously-undetected bug in this project).
 - **`migrations_role`** — `NOLOGIN BYPASSRLS`, intended for schema-migration/admin tooling that needs to read/write across every tenant without per-row RLS getting in the way, without being a full superuser. Nothing can currently connect as it (`NOLOGIN`) — see "Known gap" below.
 
-Role creation is wrapped in `DO $do$ ... EXCEPTION WHEN insufficient_privilege ... END $do$`, because `CREATE ROLE` is restricted on most managed Postgres hosts (RDS, Supabase, Cloud SQL, etc.) to a separate privileged bootstrap step outside the normal migration pipeline. When the migration-runner lacks that privilege, the block logs a `NOTICE` and continues rather than failing the whole migration.
+Role creation is wrapped in `DO $do$ ... EXCEPTION WHEN insufficient_privilege ... END $do$`, because `CREATE ROLE` is restricted on most managed Postgres hosts (RDS, Supabase, Cloud SQL, etc.) to a separate privileged bootstrap step outside the normal migration pipeline. The `DO` block itself degrades gracefully — it logs a `NOTICE` and moves on instead of raising — but every statement after it in the same migration (`GRANT ... TO "app_role"`, starting right after the block) references the role unconditionally. If the role was never created, that `GRANT` fails with `role "app_role" does not exist"` and the whole migration transaction rolls back. **The `NOTICE` is not a clean outcome by itself — it's the first symptom that manual bootstrap is required, and the migration fails immediately after it.**
 
 ## Manual bootstrap runbook
 
-Run this whenever `prisma migrate deploy`'s output includes either of these lines (meaning the migration-runner's role lacked the privilege to do it automatically):
+Run this whenever `prisma migrate deploy` fails on `00000000000001_raw_sql_constraints_rls` (or `00000000000002_app_role_login`) with `role "app_role" does not exist` — check the output just above that error for the `NOTICE` confirming the role-creation block was skipped for lack of privilege:
 
 ```
 NOTICE:  Skipping app_role/migrations_role creation -- insufficient privilege. ...
-NOTICE:  Skipping app_role LOGIN -- insufficient privilege. ...
+ERROR:  role "app_role" does not exist
 ```
 
 An operator with sufficient privilege (the host's own admin/superuser role) must run, once per environment/database:
 
 ```sql
-CREATE ROLE "app_role" LOGIN;
+CREATE ROLE "app_role" NOLOGIN;
 CREATE ROLE "migrations_role" NOLOGIN BYPASSRLS;
+```
+
+Then mark the failed migration as rolled back and re-run deploy, so Prisma will attempt it again instead of refusing to touch a migration it already recorded as failed:
+
+```sh
+npx prisma migrate resolve --rolled-back 00000000000001_raw_sql_constraints_rls
+npx prisma migrate deploy
+```
+
+This re-applies `00000000000001` in full now that the roles exist (grants, RLS policies), then `00000000000002` (`ALTER ROLE app_role LOGIN`). Finally, set:
+
+```sql
 ALTER ROLE "app_role" PASSWORD '<a real secret from this environment's secrets manager>';
 ```
 
-Then re-run `prisma migrate deploy` so the rest of migration `00000000000001` (grants, RLS policies) and `00000000000002` (`ALTER ROLE app_role LOGIN`, a no-op if already done above) apply against the now-existing roles. Finally, set that environment's `APP_DATABASE_URL` to connect as `app_role` with the password just set — never `DATABASE_URL` (the privileged role used for migrations) for the running application.
+and point that environment's `APP_DATABASE_URL` at `app_role` with the password just set — never `DATABASE_URL` (the privileged role used for migrations) for the running application.
 
 **Never commit a real password for any non-local environment.** The local-dev password below is the one and only place a literal belongs, and only because local dev has no other consumer of that secret.
 
