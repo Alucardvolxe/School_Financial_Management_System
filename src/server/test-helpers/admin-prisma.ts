@@ -13,6 +13,14 @@ import { PrismaClient } from "@prisma/client";
  * this client for fixture setup/teardown while exercising the real
  * app_role-restricted client for whatever behavior is actually under test.
  *
+ * Cached on `globalThis`, same rationale as src/server/prisma.ts: avoids a
+ * fresh connection pool per test file/reload instead of reusing one.
+ *
  * Never import this outside test files.
  */
-export const adminPrisma = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+const globalForAdminPrisma = globalThis as unknown as { adminPrisma?: PrismaClient };
+
+export const adminPrisma =
+  globalForAdminPrisma.adminPrisma ?? new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+
+globalForAdminPrisma.adminPrisma = adminPrisma;
