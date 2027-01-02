@@ -21,20 +21,27 @@ const tenantContextStorage = new AsyncLocalStorage<TenantClient>();
  * only takes effect for the remainder of the *current* transaction. Call
  * it outside an explicit transaction and Postgres wraps it in its own
  * implicit single-statement transaction, so the value is gone again
- * before the next query runs -- current_setting then reads NULL, and RLS
- * fails closed (denies everything) rather than leaking anything, but the
- * feature silently stops working. Postgres itself guarantees the setting
- * can never leak forward to a later transaction on a recycled pooled
- * connection, local-to-transaction is exactly what `SET LOCAL` means --
- * the danger this function exists to avoid is a plain `SET` (session-
- * scoped), which *would* leak across pooled connections. Never use `SET`
- * for this.
+ * before the next query runs -- and the feature silently stops working.
+ *
+ * Important: the value does NOT revert to "undefined" once a transaction
+ * on a given (possibly pooled) connection has set it at least once -- a
+ * custom GUC, once created, exists for the rest of that session, and
+ * resets to `''` (empty string) when its `SET LOCAL` scope ends, not back
+ * to unset. So `current_setting('app.current_school_id', true)` can read
+ * `''` instead of NULL on a reused connection, and every RLS policy casts
+ * that to `::uuid` via `NULLIF(..., '')` specifically to turn `''` back
+ * into SQL NULL (see 00000000000003_fix_rls_empty_string_guc) -- without
+ * that, a blank GUC throws `invalid input syntax for type uuid` instead
+ * of failing closed.
  *
  * `schoolId === null` is the explicit "no tenant" case (platform-side
- * requests): nothing is set, so `current_setting('app.current_school_id',
- * true)` reads NULL inside `fn`, and every tenant-scoped table's RLS
- * policy denies all rows -- the fail-closed default, not a special case
- * that needs its own handling.
+ * requests): set_config still runs, with `''`, to make that explicit
+ * rather than relying on this connection never having set the GUC before
+ * (which, per above, isn't a safe assumption to rely on). Either way,
+ * `current_setting('app.current_school_id', true)` reads as NULL (via
+ * `NULLIF`) inside `fn`, and every tenant-scoped table's RLS policy denies
+ * all rows -- the fail-closed default, not a special case needing its own
+ * handling.
  *
  * Known tradeoff: `fn` runs inside one interactive transaction for its
  * whole duration, which pins a single connection out of Prisma's pool for
@@ -57,9 +64,7 @@ export async function withTenantContext<T>(
 ): Promise<T> {
   return prisma.$transaction(
     async (tx) => {
-      if (schoolId !== null) {
-        await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolId}, true)`;
-      }
+      await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolId ?? ""}, true)`;
       return tenantContextStorage.run(tx, fn);
     },
     // Longer than Prisma's 5s default: a whole request's worth of work,

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/server/prisma";
-import { withTenantContext } from "@/server/tenant-context";
+import { adminPrisma } from "@/server/test-helpers/admin-prisma";
+import { getTenantPrisma, withTenantContext } from "@/server/tenant-context";
 import { HttpError } from "@/server/http/errors";
 import { hashPassword } from "@/server/auth/password";
 import { loginPlatformUser, loginSchoolUser } from "@/server/auth/login-service";
@@ -21,19 +22,19 @@ describe("loginSchoolUser", () => {
     schoolId = school.id;
 
     await withTenantContext(schoolId, () =>
-      prisma.$transaction((tx) =>
-        tx.user.create({
-          data: { schoolId, email, passwordHash, fullName: "Test Teacher", status: "ACTIVE" },
-        }),
-      ),
+      getTenantPrisma().user.create({
+        data: { schoolId, email, passwordHash, fullName: "Test Teacher", status: "ACTIVE" },
+      }),
     );
   });
 
   afterAll(async () => {
     await withTenantContext(schoolId, () =>
-      prisma.$transaction((tx) => tx.user.deleteMany({ where: { schoolId } })),
+      getTenantPrisma().user.deleteMany({ where: { schoolId } }),
     );
-    await prisma.school.delete({ where: { id: schoolId } });
+    // app_role has no DELETE grant on schools (soft-lifecycled, never hard-deleted
+    // by ordinary app traffic) -- adminPrisma only.
+    await adminPrisma.school.delete({ where: { id: schoolId } });
   });
 
   it("issues a session token for correct slug/email/password", async () => {
@@ -84,17 +85,19 @@ describe("loginSchoolUser", () => {
 
   it("rejects login for a non-ACTIVE user even with correct credentials", async () => {
     await withTenantContext(schoolId, () =>
-      prisma.$transaction((tx) =>
-        tx.user.update({ where: { schoolId_email: { schoolId, email } }, data: { status: "SUSPENDED" } }),
-      ),
+      getTenantPrisma().user.update({
+        where: { schoolId_email: { schoolId, email } },
+        data: { status: "SUSPENDED" },
+      }),
     );
     try {
       await expect(loginSchoolUser(slug, email, PASSWORD)).rejects.toMatchObject({ statusCode: 401 });
     } finally {
       await withTenantContext(schoolId, () =>
-        prisma.$transaction((tx) =>
-          tx.user.update({ where: { schoolId_email: { schoolId, email } }, data: { status: "ACTIVE" } }),
-        ),
+        getTenantPrisma().user.update({
+          where: { schoolId_email: { schoolId, email } },
+          data: { status: "ACTIVE" },
+        }),
       );
     }
   });
@@ -113,7 +116,7 @@ describe("loginPlatformUser", () => {
   });
 
   afterAll(async () => {
-    await prisma.platformUser.delete({ where: { id: platformUserId } });
+    await adminPrisma.platformUser.delete({ where: { id: platformUserId } });
   });
 
   it("issues a session token for correct email/password", async () => {
@@ -128,4 +131,5 @@ describe("loginPlatformUser", () => {
 
 afterAll(async () => {
   await prisma.$disconnect();
+  await adminPrisma.$disconnect();
 });
